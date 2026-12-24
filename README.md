@@ -121,7 +121,8 @@ data belongs to, and after a restart it no longer updates it.
 Hosts attach the heartbeat disk while they boot, before XAPI runs. That needs the array's
 management network, and its password. So hosts with high availability keep the password
 in `/etc/msavol`, for root only, as XAPI does in its own database. If the array does not
-answer, XAPI tries again. Once attached, the heartbeat only needs the SAN.
+answer, XAPI tries again. Once attached, the heartbeat only needs the SAN. Nothing deletes
+the password when high availability is switched off; you can do that yourself then.
 
 ## Moving disks of a running VM
 
@@ -201,7 +202,9 @@ an LVM SR to this one and back, while it writes; pull the power of the host runn
 and start it on the other; restart the pool master's toolstack during snapshots; fill
 the pool past `min_free_gib`; enable high availability, reboot a host, then pull its
 power; back up the VMs' definitions, connect the SR to a newly installed pool and restore
-them there; enable multipathing and repeat.
+them there; enable multipathing and repeat, and after a reboot with high availability on,
+see that `device` in the heartbeat disk's `/var/run/msavol/<SR>/<disk>.json` is a
+`/dev/mapper/` path.
 
 What the simulator cannot show, and the real array must: how fast snapshots are,
 Fibre Channel path loss, and controller failover. The array's `copy volume` was only

@@ -251,7 +251,8 @@ class Volumes(api.Volume_skeleton):
         if name == BACKUP:  # xe-restore-metadata looks for this uuid, in any pool
             fixed = str(uuid.uuid5(uuid.UUID("e93e0639-2bdb-4a59-8b46-352b3f408c19"),
                                    store.sr))
-            if any(r["uuid"] == fixed and not r["deleted"] for r in doc["vdis"].values()):
+            if any(r["uuid"] == fixed and not r["deleted"] and not r["pending"]
+                   for r in doc["vdis"].values()):
                 fixed = None
         return store.add(doc, lambda key, vol: store.array.create(vol, size),
                          name=name, description=description, size=size,
@@ -276,7 +277,7 @@ class Volumes(api.Volume_skeleton):
         src = self._source(store, doc, key)
         return store.add(doc, lambda _, vol: store.array.snapshot(src["vol"], vol),
                          name=src["name"], description=src["description"],
-                         size=src["size"], parent=key)
+                         size=src["size"], parent=key, sharable=src["sharable"])
 
     @changes
     def snapshot(self, store, key):
@@ -596,12 +597,12 @@ class SRs(api.SR_skeleton):
             if Meta(device).load()["sr"]["uuid"] != sr:
                 raise VolumeError("%s belongs to another SR" % vol)
             path = disk.sr_dir(sr) + "/sr.json"
-            booted = not os.path.exists(path)
+            # Later, a disk that is mapped but not open is about to be opened.
+            mapped = () if os.path.exists(path) else host.mapped(array)
             host.save_json(path, dict(conf, meta_device=device, meta_wwn=meta.wwn))
             store = Store(sr)
             doc = store.meta.load()
-            # Later, a disk that is mapped but not open is about to be opened.
-            opened, mapped = self._open_disks(sr), host.mapped(array) if booted else ()
+            opened = self._open_disks(sr)
             for key, rec in doc["vdis"].items():
                 if rec["vol"] in mapped and rec["wwn"] and key not in opened:
                     log.info("%s is still mapped from before a reboot", rec["vol"])

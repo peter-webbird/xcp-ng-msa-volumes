@@ -268,6 +268,9 @@ class SharedDisks(Case):
         b.write(1, 99)
         self.assertEqual(lab.contents(disk, 3, "a"), [0, 99, 19])
         self.refused("unshared", lab.vol, "enable_cbt", disk)
+        clone = lab.vol("clone", disk)
+        self.assertTrue(clone["sharable"])  # as xapi assumes
+        lab.vol("destroy", clone["key"])
         self.refused("shared disk", lab.call, "b", "Data.mirror", domain="1",
                      uri="msa://%s/%s" % (lab.sr, disk), remote="nbd+unix:///x?socket=x")
         lab.unplug("b", disk)
@@ -319,10 +322,11 @@ class SharedDisks(Case):
         """xe-backup-metadata and xe-restore-metadata know its disk by the uuid."""
         lab = self.lab
 
-        def create():
+        def create(**more):
             return lab.vol("create", name="Pool Metadata Backup", description="",
-                           size=4 << 20, sharable=False)
+                           size=4 << 20, sharable=False, **more)
         fixed = str(uuid.uuid5(uuid.UUID("e93e0639-2bdb-4a59-8b46-352b3f408c19"), lab.sr))
+        self.refused("refused for this test", create, crash="no-create")
         first, second = create(), create()
         self.assertEqual(first["uuid"], fixed)
         self.assertEqual(second["uuid"], second["key"])
