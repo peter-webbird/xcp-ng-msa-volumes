@@ -6,10 +6,11 @@ so a snapshot costs only the blocks that change afterwards. There is no LVM, no
 VHD chain and no coalescing, and it installs beside the stock drivers without
 changing them.
 
-**Status: prototype.** It passes its tests against simulated hosts and a
-simulated array, and its array commands work on a real MSA 2060 (firmware
-IN210P003). It has never run on a real XCP-ng host. Do the
-[lab test](#lab) before it goes near production.
+**Status: prototype.** On 25 December 2026 it passed a [lab test](#lab) on two real
+XCP-ng 8.3 hosts with a simulated array, over iSCSI. Its array commands work on a real
+MSA 2060 (firmware IN210P003). The two have never been used together. **Not tested yet:**
+Xen Orchestra, HVM VMs (the lab's VMs were PV), restoring into a new pool, a pool that is
+really full, several paths, Fibre Channel, controller failover, and long runs.
 
 ## What works
 
@@ -23,7 +24,7 @@ IN210P003). It has never run on a real XCP-ng host. Do the
 | Finding an SR that exists already, to connect it to a new pool | yes |
 | High availability, and disks that several VMs share | yes, no changed block tracking for those |
 | The VMs' definitions on the SR, for disaster recovery | yes, by `xe-backup-metadata` |
-| Snapshot with memory | not tested |
+| Suspend, snapshot with memory | yes |
 
 Things to know before choosing it:
 
@@ -48,6 +49,8 @@ Things to know before choosing it:
   with 16 seconds just to connect; the cause is not known. Snapshots then take
   longer, but running VMs do not wait for them. The driver waits up to 3 minutes for
   a command.
+- An SR takes one snapshot at a time. In the lab each took 2 to 3 seconds in all, and the
+  last of six started together was done after 15 to 20.
 - The driver uses the first controller in `address` that answers. One that accepts
   the login but not commands costs every operation 20 seconds before the next one is
   tried. Put the healthy one first, and restart the other's management controller.
@@ -99,6 +102,8 @@ Then introduce the SR, and connect every host of the pool to it:
       device-config:username=... device-config:pool=A device-config:cert_sha256=...
     xe pbd-plug uuid=<PBD>
 
+`xe pbd-destroy` also deletes the PBD's secret, so make a new one to connect it again.
+
 ## Disaster recovery
 
 This keeps the definitions of all VMs on the SR itself, on a disk of 1 GiB. Run it on the
@@ -109,6 +114,8 @@ pool master, the first time with `-c`, then for example every night:
 In a new pool, connect the SR as above, then restore the VMs that have disks on it:
 
     xe-restore-metadata -u <SR> -m sr
+
+It asks for a typed `yes`.
 
 XAPI's own replication (`xe sr-enable-database-replication`) refuses this SR. With XAPI
 26.1.23 it cannot work for any driver of this kind (SMAPIv3): XAPI forgets which pool the
@@ -195,7 +202,8 @@ commands as the MSA.
 4. Install the driver and create the SR as above, plus `device-config:min_free_gib=1`
    if the disk is smaller than about 400 GiB (only the simulator allows that).
 
-Then check, in this order: start a VM; live-migrate it; snapshot it under load;
+Then check, in this order (the run of 25 December 2026 did all but Xen Orchestra, the new
+pool and multipathing): start a VM; live-migrate it; snapshot it under load;
 revert; grow a disk after the revert; replicate it with Xen Orchestra twice and see
 that the second run is incremental; move the disk of a running, unimportant VM from
 an LVM SR to this one and back, while it writes; pull the power of the host running it
