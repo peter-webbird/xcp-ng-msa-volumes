@@ -14,6 +14,7 @@ if "MSAVOL_HOST" in os.environ:
     with open(LAB + "/hosts.json") as f:
         HOSTS = json.load(f)
     host.RUN = "%s/%s/run" % (LAB, NAME)
+    host.KEPT = "%s/%s/etc" % (LAB, NAME)
     host.TAP_CTL = os.path.dirname(os.path.abspath(__file__)) + "/tap-ctl"
     host.scsi_hosts = lambda: HOSTS[NAME]["scsi"]
     host.initiators = lambda: HOSTS[NAME]["initiators"]
@@ -49,7 +50,12 @@ if "MSAVOL_HOST" in os.environ:
         VBD=N(get_VM=lambda _: "vm"),
         VM=N(get_current_operations=lambda _: {
             name[5:]: "migrate_send" for name in os.listdir(LAB) if name[:5] == "task-"}))
-    pool._session = lambda: N(xenapi=xenapi)
+
+    def session():
+        if os.path.exists(LAB + "/no-xapi"):
+            raise ConnectionRefusedError("xapi is not running")
+        return N(xenapi=xenapi)
+    pool._session = session
 
     # MSAVOL_CRASH=<Array or Meta method>: die right after it.
     # MSAVOL_CRASH=no-<Array method>: the array refuses it.

@@ -32,10 +32,26 @@ class VolumeError(Exception):
     pass
 
 
-def _conf_with_password(configuration):
+BACKUP = "Pool Metadata Backup"  # the disk that xe-backup-metadata makes
+
+
+def _password(secret, at_boot):
+    """HA's disks are attached at boot, before xapi runs and can tell the password. So a
+    host that has them keeps it, as xapi itself does in its database."""
+    path = "%s/%s" % (host.KEPT, secret)
+    kept = host.load_json(path)
+    if kept and at_boot:
+        return kept
+    password = pool.secret(secret)
+    if kept or at_boot:
+        host.save_json(path, password)
+    return password
+
+
+def _conf_with_password(configuration, at_boot=False):
     conf = dict(configuration)
     if "password_secret" in conf:  # xapi replaces "password" with this
-        conf["password"] = pool.secret(conf["password_secret"])
+        conf["password"] = _password(conf["password_secret"], at_boot)
     missing = [k for k in REQUIRED + ("password",) if k not in conf]
     if missing:
         raise VolumeError("missing device-config: " + ", ".join(missing))
@@ -68,9 +84,9 @@ class Store:
 
     def describe(self, key, rec, allocated=0):
         return {
-            "key": key, "uuid": key, "name": rec["name"],
+            "key": key, "uuid": rec["uuid"] or key, "name": rec["name"],
             "description": rec["description"], "read_write": rec["rw"],
-            "sharable": False, "virtual_size": rec["size"],
+            "sharable": rec["sharable"], "virtual_size": rec["size"],
             "physical_utilisation": allocated,
             "uri": ["msa://%s/%s" % (self.sr, key)], "keys": rec["keys"],
             "cbt_enabled": rec["cbt"],
@@ -160,7 +176,7 @@ class Store:
         key = str(uuid.uuid4())
         rec = {"name": "", "description": "", "size": 0, "rw": True, "keys": {},
                "parent": None, "cbt": False, "log": None, "segs": [], "copy": None,
-               "incoming": None,
+               "incoming": None, "sharable": False, "uuid": None,
                "deleted": False, "nodata": False, "pending": True, "wwn": None,
                "vol": msa.volume_name(self.sr, key)}
         rec.update(fields)
@@ -229,12 +245,17 @@ class Volumes(api.Volume_skeleton):
 
     @changes
     def create(self, store, name, description, size, sharable):
-        if sharable:
-            raise VolumeError("this SR does not support shared disks")
         size = max(size + msa.PAGE - 1, msa.PAGE) // msa.PAGE * msa.PAGE
         doc = store.meta.load()
+        fixed = None
+        if name == BACKUP:  # xe-restore-metadata looks for this uuid, in any pool
+            fixed = str(uuid.uuid5(uuid.UUID("e93e0639-2bdb-4a59-8b46-352b3f408c19"),
+                                   store.sr))
+            if any(r["uuid"] == fixed and not r["deleted"] for r in doc["vdis"].values()):
+                fixed = None
         return store.add(doc, lambda key, vol: store.array.create(vol, size),
-                         name=name, description=description, size=size)
+                         name=name, description=description, size=size,
+                         sharable=sharable, uuid=fixed)
 
     @changes
     def destroy(self, store, key):
@@ -438,8 +459,8 @@ class Volumes(api.Volume_skeleton):
         rec = store.record(doc, key)
         if rec["cbt"]:
             return
-        if not rec["rw"]:
-            raise VolumeError("changes can only be tracked on a writable disk")
+        if not rec["rw"] or rec["sharable"]:
+            raise VolumeError("changes can only be tracked on a writable, unshared disk")
         rec["cbt"] = True
         size = store.array.verify(rec["vol"], rec["wwn"]).size
         store.switch_log(doc, key, store.meta.new_log(doc, size))
@@ -526,7 +547,8 @@ class SRs(api.SR_skeleton):
                 raise host.HostError("it was deleted")
             for path in glob.glob(disk.sr_dir("*") + "/sr.json"):
                 attached = host.load_json(path)
-                if attached["meta_wwn"] == volume.wwn:  # connect() might reconnect it
+                if attached and attached["meta_wwn"] == volume.wwn:
+                    # connect() might repair its mapping, which interrupts it
                     return Meta(attached["meta_device"]).load()["sr"]
             try:
                 return Meta(host.connect(array, name, volume.wwn)).load()["sr"]
@@ -554,7 +576,8 @@ class SRs(api.SR_skeleton):
         return dict(configuration, sr_uuid=sr_uuid)
 
     def attach(self, dbg, configuration):
-        conf = _conf_with_password(configuration)
+        at_boot = dbg == "static-vdis"  # xapi's script for HA, which also runs later
+        conf = _conf_with_password(configuration, at_boot)
         sr = conf.get("sr_uuid")
         if not sr:  # XAPI's disaster recovery cannot say which
             found = self._find(conf)
@@ -572,11 +595,13 @@ class SRs(api.SR_skeleton):
             device = host.connect(array, vol, meta.wwn)
             if Meta(device).load()["sr"]["uuid"] != sr:
                 raise VolumeError("%s belongs to another SR" % vol)
-            host.save_json(disk.sr_dir(sr) + "/sr.json",
-                           dict(conf, meta_device=device, meta_wwn=meta.wwn))
+            path = disk.sr_dir(sr) + "/sr.json"
+            booted = not os.path.exists(path)
+            host.save_json(path, dict(conf, meta_device=device, meta_wwn=meta.wwn))
             store = Store(sr)
             doc = store.meta.load()
-            opened, mapped = self._open_disks(sr), host.mapped(array)
+            # Later, a disk that is mapped but not open is about to be opened.
+            opened, mapped = self._open_disks(sr), host.mapped(array) if booted else ()
             for key, rec in doc["vdis"].items():
                 if rec["vol"] in mapped and rec["wwn"] and key not in opened:
                     log.info("%s is still mapped from before a reboot", rec["vol"])
@@ -585,7 +610,7 @@ class SRs(api.SR_skeleton):
                         host.disconnect(array, rec["vol"], rec["wwn"])
                     except (msa.ArrayError, host.HostError) as e:
                         log.warning("left %s mapped: %s", rec["vol"], e)
-            if pool.is_master():
+            if pool.is_master() and not at_boot:  # another host may be the master now
                 store.collect(doc)
         return sr
 

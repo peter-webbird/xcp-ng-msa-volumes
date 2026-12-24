@@ -30,7 +30,8 @@ class Plugin(plugin.Plugin_skeleton):
             "required_api_version": "5.0",
             "features": ["VDI_CREATE", "VDI_DESTROY", "VDI_RESIZE", "VDI_SNAPSHOT",
                          "VDI_CLONE", "VDI_CONFIG_CBT", "VDI_MIRROR", "VDI_MIRROR_IN",
-                         "VDI_COMPOSE"] if is_volume else ["VDI_MIRROR_IN"],
+                         "VDI_COMPOSE", "VDI_ATTACH_OFFLINE"
+                         ] if is_volume else ["VDI_MIRROR_IN"],
             "configuration": {
                 "address": "management address of each controller, comma-separated",
                 "username": "array user with the standard role",

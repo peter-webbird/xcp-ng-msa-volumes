@@ -3,6 +3,7 @@ import array
 import json
 import os
 import random
+import shutil
 import socket
 import subprocess
 import threading
@@ -152,8 +153,6 @@ class Lifecycle(Case):
 
     def test_sr_guards(self):
         lab = self.lab
-        self.refused("shared disks", lab.vol, "create", name="ha", description="",
-                     size=4 << 20, sharable=True)
         disk = lab.create()
         self.refused("still has 1 disks", lab.call, "a", "SR.destroy", sr=lab.sr)
         lab.plug("b", disk)
@@ -215,20 +214,18 @@ class ExistingSRs(Case):
 
         def mapped():
             return {n: v["maps"] for n, v in lab.array_state().items()}
+        # A path appears after the SR was attached. To use it now would interrupt the SR.
+        lab.call("b", "SR.detach", sr=lab.sr)
+        paths = lab.hosts["b"]["initiators"]
+        lab.hosts["b"]["initiators"] = paths[:1]
+        lab.save_hosts()
+        lab.call("b", "SR.attach", configuration=lab.conf)
+        lab.hosts["b"]["initiators"] = paths
+        lab.save_hosts()
         before = mapped()
         self.assertEqual(probe(), {lab.sr: name})
         self.assertEqual(mapped(), before)
         self.assertEqual(lab.contents(disk, 1, "b"), [7])  # still attached
-        # A path that appears later is not added now: that would interrupt the SR.
-        lab.call("b", "SR.detach", sr=lab.sr)
-        paths = lab.hosts["b"]["initiators"]
-        for lab.hosts["b"]["initiators"] in (paths[:1], paths):
-            lab.save_hosts()
-            if len(lab.hosts["b"]["initiators"]) == 1:
-                lab.call("b", "SR.attach", configuration=lab.conf)
-        before = mapped()
-        self.assertEqual(probe(), {lab.sr: name})
-        self.assertEqual(mapped(), before)
         for h in "ab":
             lab.call(h, "SR.detach", sr=lab.sr)
         self.assertEqual(probe(), {lab.sr: name})
@@ -241,16 +238,98 @@ class ExistingSRs(Case):
         self.assertEqual(probe(), {lab.sr: name, other: "other"})
         self.assertEqual(probe(sr_uuid=other), {other: "other"})
         self.refused(other, lab.call, "a", "SR.attach", configuration=conf)
-        lab.api("delete/volumes/xvzzzz-meta")
         lab.call("a", "SR.attach", configuration=dict(conf, sr_uuid=other))
         lab.call("a", "SR.destroy", sr=other)
-        lab.api("create/volume/pool/A/size/8192/xvzzzz-meta")
         self.refused("cannot be read", lab.call, "a", "SR.attach", configuration=conf)
         lab.api("delete/volumes/xvzzzz-meta")
         for h in "ab":
             self.assertEqual(lab.call(h, "SR.attach", configuration=conf), lab.sr)
         self.assertEqual(lab.contents(disk, 1), [7])
         lab.vol("destroy", disk)
+
+
+class SharedDisks(Case):
+    number = 14
+
+    def shared(self):
+        return self.lab.vol("create", name="Statefile for HA", description="",
+                            size=4 << 20, sharable=True)["key"]
+
+    def test_two_hosts_use_one_disk(self):
+        lab = self.lab
+        disk = self.shared()
+        self.assertTrue(lab.vol("stat", disk)["sharable"])
+        a, b = lab.plug("a", disk), lab.plug("b", disk)
+        for n in range(20):
+            a.write(1, n)
+            b.write(2, n)
+            self.assertEqual((b.read(1), a.read(2)), (n, n))
+        lab.unplug("a", disk)
+        b.write(1, 99)
+        self.assertEqual(lab.contents(disk, 3, "a"), [0, 99, 19])
+        self.refused("unshared", lab.vol, "enable_cbt", disk)
+        self.refused("shared disk", lab.call, "b", "Data.mirror", domain="1",
+                     uri="msa://%s/%s" % (lab.sr, disk), remote="nbd+unix:///x?socket=x")
+        lab.unplug("b", disk)
+        lab.vol("destroy", disk)
+
+    def test_ha_disks_are_attached_at_boot(self):
+        """Before xapi runs, also if the last shutdown was orderly."""
+        lab = self.lab
+        disk, other = self.shared(), lab.create()
+        conf = [arg for item in lab.conf.items() for arg in ("--configuration",) + item]
+
+        def attach():
+            self.assertEqual(lab.static("b", "SR.attach", *conf), lab.sr)
+            uri = lab.static("a", "Volume.stat", lab.sr, disk)["uri"][0]
+            found = lab.static("b", "Datapath.attach", uri, "0")["implementations"]
+            lab.static("b", "Datapath.activate", uri, "0")
+            path = dict((k, v) for k, v in found)["BlockDevice"]["path"]
+            self.assertTrue(path.startswith("/dev/"))
+            return uri, lab.guest("b", disk)
+
+        uri, guest = attach()  # when HA is enabled
+        kept = "%s/b/etc" % lab.dir
+        self.assertEqual([os.stat(kept + "/" + f).st_mode & 0o777
+                          for f in os.listdir(kept)], [0o600])
+        guest.write(5, 5)
+        lab.plug("b", other)
+        for orderly in (True, False):
+            pids = [lab.disk_state("b", other)["pid"]]
+            if orderly:
+                lab.static("b", "Datapath.deactivate", uri, "0")
+                lab.static("b", "Datapath.detach", uri, "0")
+            else:
+                pids.append(lab.disk_state("b", disk)["pid"])
+            for pid in pids:
+                os.kill(pid, 9)
+            shutil.rmtree("%s/b/run" % lab.dir)
+            open(lab.dir + "/no-xapi", "w").close()
+            _, guest = attach()
+            self.assertEqual(guest.read(5), 5)
+            guest.write(6, 6)
+            os.unlink(lab.dir + "/no-xapi")
+            lab.call("b", "SR.attach", configuration=lab.conf)
+            self.assertEqual(guest.read(6), 6)
+            lab.plug("b", other)
+        lab.unplug("b", other)
+        lab.unplug("b", disk, "0")
+
+    def test_backup_of_the_pools_metadata(self):
+        """xe-backup-metadata and xe-restore-metadata know its disk by the uuid."""
+        lab = self.lab
+
+        def create():
+            return lab.vol("create", name="Pool Metadata Backup", description="",
+                           size=4 << 20, sharable=False)
+        fixed = str(uuid.uuid5(uuid.UUID("e93e0639-2bdb-4a59-8b46-352b3f408c19"), lab.sr))
+        first, second = create(), create()
+        self.assertEqual(first["uuid"], fixed)
+        self.assertEqual(second["uuid"], second["key"])
+        snap = lab.vol("snapshot", first["key"])
+        self.assertEqual(snap["uuid"], snap["key"])
+        lab.vol("destroy", first["key"])
+        self.assertEqual(create()["uuid"], fixed)
 
 
 class ChangedBlocks(Case):
@@ -1058,6 +1137,11 @@ class Failures(Case):
         # A reboot empties /var/run and kills the tapdisk.
         os.kill(lab.disk_state("b", disk)["pid"], 9)
         os.unlink("%s/b/run/%s/%s.json" % (lab.dir, lab.sr, disk))
+        # Without a reboot, this could be a disk that is just being opened.
+        lab.call("b", "SR.attach", configuration=lab.conf)
+        self.assertEqual(len([n for n, v in lab.array_state().items() if any(
+            m.startswith("b") for m in v["maps"])]), 2)
+        os.unlink("%s/b/run/%s/sr.json" % (lab.dir, lab.sr))
         lab.call("b", "SR.attach", configuration=lab.conf)
         maps = {n: v["maps"] for n, v in lab.array_state().items()}
         mapped = [n for n, m in maps.items() if m and not n.endswith("-meta")]

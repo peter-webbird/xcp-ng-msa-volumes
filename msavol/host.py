@@ -14,6 +14,7 @@ import time
 log = logging.getLogger("msavol")
 
 RUN = "/var/run/msavol"
+KEPT = "/etc/msavol"  # passwords, see volumes._password()
 LUNS = range(64, 255)  # clear of hand-made mappings; some HBAs stop at 255
 SCSI_ID = "/usr/lib/udev/scsi_id"
 

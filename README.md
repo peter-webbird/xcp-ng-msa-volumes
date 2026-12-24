@@ -21,6 +21,8 @@ IN210P003). It has never run on a real XCP-ng host. Do the
 | Changed block tracking for Xen Orchestra backups and replication | yes |
 | Moving the disks of a running VM to or from another SR | yes, not with changed block tracking on |
 | Finding an SR that exists already, to connect it to a new pool | yes |
+| High availability, and disks that several VMs share | yes, no changed block tracking for those |
+| The VMs' definitions on the SR, for disaster recovery | yes, by `xe-backup-metadata` |
 | Snapshot with memory | not tested |
 
 Things to know before choosing it:
@@ -35,8 +37,6 @@ Things to know before choosing it:
   disk of this SR**, so backups wait, and fail after about two hours. Running VMs
   notice nothing. Should the toolstack restart meanwhile, then starting the VM gives up
   the copy, and the disk has to be resized again.
-- Shared disks are not supported, so the heartbeat disk of XCP-ng's high availability
-  has to be on another SR.
 - A deleted disk keeps its space until its last snapshot or clone is deleted too.
 - A pool that fills up stops writes for everything in it. The driver refuses new
   disks and snapshots below `min_free_gib` (default 400, about where the array's own
@@ -77,8 +77,8 @@ tracking (CBT) switched on. Without them every run copies the whole disk.
 
 ## Connecting an SR that exists already
 
-For example after installing the hosts again. The disks keep their names, but which VM
-they belong to is only in the old pool's own backup.
+For example after installing the hosts again. The disks keep their names and UUIDs. Which
+VM they belong to is in the [backup](#disaster-recovery), if there is one.
 
 **Never connect an SR to two pools at the same time.** Neither notices the other in time,
 and both write to its records. Disconnect it from the old pool first, or be sure that
@@ -98,6 +98,30 @@ Then introduce the SR, and connect every host of the pool to it:
       device-config:password_secret=<uuid of the secret> device-config:address=... \
       device-config:username=... device-config:pool=A device-config:cert_sha256=...
     xe pbd-plug uuid=<PBD>
+
+## Disaster recovery
+
+This keeps the definitions of all VMs on the SR itself, on a disk of 1 GiB. Run it on the
+pool master, the first time with `-c`, then for example every night:
+
+    xe-backup-metadata -c -u <SR>
+
+In a new pool, connect the SR as above, then restore the VMs that have disks on it:
+
+    xe-restore-metadata -u <SR> -m sr
+
+XAPI's own replication (`xe sr-enable-database-replication`) refuses this SR. With XAPI
+26.1.23 it cannot work for any driver of this kind (SMAPIv3): XAPI forgets which pool the
+data belongs to, and after a restart it no longer updates it.
+
+## High availability
+
+    xe pool-ha-enable heartbeat-sr-uuids=<SR>
+
+Hosts attach the heartbeat disk while they boot, before XAPI runs. That needs the array's
+management network, and its password. So hosts with high availability keep the password
+in `/etc/msavol`, for root only, as XAPI does in its own database. If the array does not
+answer, XAPI tries again. Once attached, the heartbeat only needs the SAN.
 
 ## Moving disks of a running VM
 
@@ -174,8 +198,10 @@ Then check, in this order: start a VM; live-migrate it; snapshot it under load;
 revert; grow a disk after the revert; replicate it with Xen Orchestra twice and see
 that the second run is incremental; move the disk of a running, unimportant VM from
 an LVM SR to this one and back, while it writes; pull the power of the host running it
-and start it on the other; restart the pool master's toolstack during snapshots; fill the pool past
-`min_free_gib`; enable multipathing and repeat.
+and start it on the other; restart the pool master's toolstack during snapshots; fill
+the pool past `min_free_gib`; enable high availability, reboot a host, then pull its
+power; back up the VMs' definitions, connect the SR to a newly installed pool and restore
+them there; enable multipathing and repeat.
 
 What the simulator cannot show, and the real array must: how fast snapshots are,
 Fibre Channel path loss, and controller failover. The array's `copy volume` was only

@@ -110,6 +110,14 @@ class Lab:
                                                   p.stderr[-3000:]))
         return json.loads(p.stdout or "null")
 
+    def static(self, host, method, *args):
+        """As XAPI's static-vdis script calls the driver for HA."""
+        kind = "datapath/msa/" if method.startswith("Data") else \
+            "volume/org.xen.xapi.storage.msa-vol/"
+        return json.loads(subprocess.check_output(
+            [self.dir + SCRIPT + kind + method, "static-vdis"] + list(args),
+            env=self.env(host), universal_newlines=True))
+
     # -- shorthands --------------------------------------------------------
 
     def setup_sr(self):

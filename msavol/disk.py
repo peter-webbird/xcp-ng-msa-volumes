@@ -199,6 +199,8 @@ class Disk:
 
     def start_move(self, remote):
         self._stop_sending()  # xapi may have given up an earlier one, see _migrating()
+        if self._record()["sharable"]:  # only this host's writes would be noticed
+            raise host.HostError("a shared disk cannot be moved while it is in use")
         tasks = pool.migrations(self.vdi)
         if not tasks:  # then _migrating() could never tell
             raise host.HostError("xapi is not moving a VM that uses this disk")

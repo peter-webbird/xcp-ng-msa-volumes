@@ -10,8 +10,8 @@ start() { # name, command...
     { timeout 240 "$@" >"$out/$name" 2>&1; echo $? >"$out/$name.code"; } &
 }
 PYTHONPATH="..:$XAPI_STORAGE_LIB" start unit python3 -W ignore::ResourceWarning -m unittest -v test_unit
-for case in Lifecycle ExistingSRs ChangedBlocks Failures Races Growth CloneGrowth CopyRaces \
-        MovesOut BrokenMovesOut MovesIn BrokenMovesIn; do
+for case in Lifecycle ExistingSRs SharedDisks ChangedBlocks Failures Races \
+        Growth CloneGrowth CopyRaces MovesOut BrokenMovesOut MovesIn BrokenMovesIn; do
     start "$case" python3 -W ignore::ResourceWarning -m unittest -v "test_e2e.$case"
 done
 wait
