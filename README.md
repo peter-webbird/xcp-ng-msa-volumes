@@ -7,7 +7,8 @@ VHD chain and no coalescing, and it installs beside the stock drivers without
 changing them.
 
 **Status: prototype.** It passes its tests against simulated hosts and a
-simulated array. It has never run on a real XCP-ng host. Do the
+simulated array, and its array commands work on a real MSA 2060 (firmware
+IN210P003). It has never run on a real XCP-ng host. Do the
 [lab test](#lab) before it goes near production.
 
 ## What works
@@ -34,9 +35,9 @@ Things to know before choosing it:
   but it cannot stop existing disks from growing. Watch the pool's free space.
   Past its high threshold an overcommitted pool also switches off write-back
   caching, which slows down every write.
-- The array's management controllers can become very slow when several clients use
-  them, seen on a real MSA with its web pages open. Snapshots then take longer, but
-  running VMs do not wait for them. The driver waits up to 3 minutes for a
+- Snapshots took 0.1 to 2 seconds on an idle MSA 2060. The array's management gets
+  very slow after many new connections in a short time. Snapshots then take longer,
+  but running VMs do not wait for them. The driver waits up to 3 minutes for a
   command.
 
 ## Install

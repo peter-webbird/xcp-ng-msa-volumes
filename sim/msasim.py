@@ -261,12 +261,14 @@ class Sim:
         self._add(name, size, None, opts.get("snapshot-retention-priority", "medium"))
 
     def create_snapshot(self, source, name):
+        if len(name) > 24:  # the manual says 32
+            raise Refused("The specified name is too long.", -10175)
         self._add(name, self.volume(source)["size"], source, "medium")
 
     def expand(self, words):
         opts, v = options(words), self.volume(words[-1])
         if v["parent"]:
-            raise Refused("The operation is not allowed on a snapshot.")
+            raise Refused("Volume is not of type base.", -10058)
         v["size"] += int(opts["size"]) * BLOCK // PAGE * PAGE
         dm = self._dm(v)
         run("dmsetup", "suspend", dm)
@@ -278,7 +280,8 @@ class Sim:
         if bool(v["parent"]) != snapshot:
             raise Refused("The volume type is not valid for this command. - %s" % name)
         if any(o["parent"] == name for o in self.state["volumes"].values()):
-            raise Refused("The volume has dependent snapshots. - %s" % name)
+            raise Refused("The volume cannot be deleted because there is at least one "
+                          "other volume that depends upon it. (%s)" % name, -3442)
         if v["maps"]:
             raise Refused("The volume is mapped. - %s" % name)
         self._unexport(name, v)
@@ -310,11 +313,20 @@ class Sim:
             for i in ids:
                 self.fabric.map(i, lun, name, self._backstore(name))
             v["maps"][who] = lun
+        # The array turns mappings to all initiators of a host into one to the host.
+        for h, ids in self.hosts.items():
+            if all(v["maps"].get(i) == lun for i in ids):
+                for i in ids:
+                    del v["maps"][i]
+                v["maps"][h + ".*"] = lun
 
     def unmap(self, words):
         name, v = words[-1], self.volume(words[-1])
         ids = options(words)["initiator"].split(",") if "initiator" in words else \
             list(v["maps"])
+        for h, members in self.hosts.items():
+            if h + ".*" in v["maps"] and set(members) <= set(ids):
+                ids = [i for i in ids if i not in members] + [h + ".*"]
         for who in ids:
             if who in v["maps"]:  # only in the form it was mapped
                 lun = v["maps"].pop(who)
@@ -328,7 +340,9 @@ class Sim:
                     "nickname": "" if who in self.initiators else who}
         return {"volume-group-view": [], "volume-view": [
             {"volume-name": n, "volume-view-mappings": [
-                entry(*m) for m in self.volume(n)["maps"].items()]} for n in names]}
+                entry(*m) for m in self.volume(n)["maps"].items()] + [
+                    {"lun": "", "access": "not-mapped", "nickname": "",
+                     "identifier": "all other initiators"}]} for n in names]}
 
     def show_host_groups(self):
         return {"host-group": [{

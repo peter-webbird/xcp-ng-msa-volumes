@@ -491,7 +491,7 @@ class Failures(Case):
         maps = {n: v["maps"] for n, v in lab.array_state().items()}
         mapped = [n for n, m in maps.items() if m and not n.endswith("-meta")]
         self.assertEqual(len(mapped), 1)
-        self.assertEqual(set(maps[mapped[0]]), set(lab.initiators[:2]))
+        self.assertEqual(set(maps[mapped[0]]), {"a.*"})
         self.assertEqual(lab.guest("a", other).read(0), 0)
         lab.unplug("a", other)
 

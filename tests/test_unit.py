@@ -12,7 +12,7 @@ class Names(unittest.TestCase):
     def test_names_fit_and_belong_to_one_sr(self):
         sr = "00000000-0000-4000-8000-00000000abcd"
         name = array.volume_name(sr, "ffffffff-ffff-4fff-bfff-ffffffffffff")
-        self.assertEqual(len(name), 32)
+        self.assertEqual(len(name), 24)
         self.assertTrue(name.startswith(array.prefix(sr)))
         self.assertNotEqual(array.prefix(sr), array.prefix(sr[:-1] + "e"))
 

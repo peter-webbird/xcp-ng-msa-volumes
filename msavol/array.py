@@ -41,8 +41,10 @@ def prefix(sr_uuid):
 
 
 def volume_name(sr_uuid, vdi_uuid):
-    """Exactly 32 bytes, the longest name the array accepts."""
-    return prefix(sr_uuid) + _base36(uuid.UUID(vdi_uuid).int)
+    """24 characters, the longest name the array accepts for a snapshot (its manual
+    says 32, which is only true for volumes). The metadata records which name
+    belongs to which disk, so it need not hold the whole uuid."""
+    return prefix(sr_uuid) + _base36(uuid.UUID(vdi_uuid).int)[:17]
 
 
 def meta_name(sr_uuid):

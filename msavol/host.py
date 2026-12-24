@@ -159,7 +159,7 @@ def connect(array, name, wwn):
         else:
             if current:
                 _forget("3" + wwn)
-                array.unmap(name, list(current))
+                _unmap(array, name, current, mine)
             used = {n for m in maps.values() for n in m.values()}
             free = [n for n in LUNS if n not in used]
             if not free:
@@ -167,6 +167,13 @@ def connect(array, name, wwn):
             lun = random.choice(free)  # avoids reusing one just released
             array.map(name, lun, mine)
         return _wait_for_disk("3" + wwn, lun)
+
+
+def _unmap(array, name, current, mine):
+    """The array lists a mapping to all of a host's initiators as one mapping to
+    the host. Unmapping the initiators again is what is known to work for that."""
+    hosts = [w for w in current if w.endswith(".*") and not w.endswith(".*.*")]
+    array.unmap(name, mine if hosts else list(current))
 
 
 def _forget(scsi_id):
@@ -188,9 +195,10 @@ def disconnect(array, name, wwn):
     """Removes every local trace of a volume, then its mapping."""
     with lock("lun"):
         _forget("3" + wwn)
-        current = array.visible(array.known_initiators(initiators())).get(name)
+        mine = array.known_initiators(initiators())
+        current = array.visible(mine).get(name)
         if current:
-            array.unmap(name, list(current))
+            _unmap(array, name, current, mine)
 
 
 def mapped(array):
