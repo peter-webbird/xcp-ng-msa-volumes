@@ -89,7 +89,7 @@ class Array:
         self.conn = None
 
     def _get(self, address, path, headers, timeout=60):
-        """Keeps the connection: a busy array can take many seconds to open one."""
+        """Keeps the connection: opening one has been seen to take 16 seconds."""
         if time.time() - self.used > 2:  # the array may be about to close it
             self._close()
         try:
@@ -129,6 +129,12 @@ class Array:
                 # Unlike other replies, a good login has a non-zero return-code.
                 if status["response-type-numeric"] != 0:
                     raise ArrayError("login to %s: %s" % (address, status["response"]))
+                try:  # one was seen to accept logins but never answer a command
+                    self._get(address, "show/pools", {
+                        "datatype": "json", "sessionKey": status["response"]}, 20)
+                except (OSError, ValueError, http.client.HTTPException) as e:
+                    errors.append("%s: login works, commands do not: %s" % (address, e))
+                    continue
                 self.session = status["response"]
                 self.address = address
                 atexit.register(self._logout)

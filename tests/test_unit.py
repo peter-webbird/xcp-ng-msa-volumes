@@ -58,12 +58,30 @@ class Replies(unittest.TestCase):
     def test_login_waits_for_busy_controllers(self):
         a = array.Array(str(uuid.uuid4()), {"address": "x,y", "username": "u",
                                             "password": "p", "pool": "A"})
-        replies = [(-10399, 1), (-10399, 1), (1, 0)]
+        replies = [(-10399, 1), (-10399, 1), (1, 0), (0, 0)]
         a._get = lambda *args: {"status": [dict(zip(
             ("return-code", "response-type-numeric"), replies.pop(0)), response="key")]}
         with mock.patch("time.sleep"), mock.patch("atexit.register"):
             a._login()
         self.assertEqual((a.session, a.address), ("key", "x"))
+
+    def test_a_controller_that_only_accepts_logins_is_skipped(self):
+        a = array.Array(str(uuid.uuid4()), {"address": "x,y", "username": "u",
+                                            "password": "p", "pool": "A"})
+        hung = {"x"}
+
+        def get(address, path, *args):
+            if address in hung and not path.startswith("login/"):
+                raise OSError("timed out")
+            return {"status": [{"return-code": 1, "response-type-numeric": 0,
+                                "response": "key of " + address}]}
+        a._get = get
+        with mock.patch("atexit.register"):
+            a._login()
+            self.assertEqual((a.session, a.address), ("key of y", "y"))
+            hung.add("y")
+            with self.assertRaisesRegex(array.ArrayError, "commands do not"):
+                a._login()
 
 
 class Mappings(unittest.TestCase):

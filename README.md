@@ -35,10 +35,13 @@ Things to know before choosing it:
   but it cannot stop existing disks from growing. Watch the pool's free space.
   Past its high threshold an overcommitted pool also switches off write-back
   caching, which slows down every write.
-- Snapshots took 0.1 to 2 seconds on an idle MSA 2060. The array's management gets
-  very slow after many new connections in a short time. Snapshots then take longer,
-  but running VMs do not wait for them. The driver waits up to 3 minutes for a
-  command.
+- Snapshots took 0.1 to 2 seconds on an idle MSA 2060. Its management can get slow,
+  with 16 seconds just to connect; the cause is not known. Snapshots then take
+  longer, but running VMs do not wait for them. The driver waits up to 3 minutes for
+  a command.
+- The driver uses the first controller in `address` that answers. One that accepts
+  the login but not commands costs every operation 20 seconds before the next one is
+  tried. Put the healthy one first, and restart the other's management controller.
 
 ## Install
 
