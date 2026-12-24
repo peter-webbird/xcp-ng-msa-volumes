@@ -6,6 +6,7 @@ ever deleted because a record says so, never because a record is missing.
 """
 import base64
 import functools
+import glob
 import logging
 import os
 import time
@@ -498,33 +499,39 @@ class SRs(api.SR_skeleton):
     def probe(self, dbg, configuration):
         """What SR.create needs, then each SR that already exists."""
         found = [{"configuration": configuration, "complete": True, "extra_info": {}}]
-        for sr in self._find(_conf_with_password(configuration)):
+        for sr in filter(None, self._find(_conf_with_password(configuration))):
             if configuration.get("sr_uuid", sr["uuid"]) == sr["uuid"]:
                 found.append({"configuration": dict(configuration, sr_uuid=sr["uuid"]),
                               "complete": True, "sr": sr, "extra_info": {}})
         return found
 
     def _find(self, conf):
+        """One entry for each SR in the pool, None if it cannot be read."""
         array, found = msa.Array(str(uuid.uuid4()), conf), []
         array.pool_space()  # which fails if there is no such pool
         for array.prefix in array.sr_prefixes():
             try:
                 found.append(self._stat(array, self._read_info(array)))
-            except (MetaError, host.HostError, OSError) as e:
+            except (MetaError, msa.ArrayError, host.HostError, OSError) as e:
                 log.warning("cannot read %smeta: %s", array.prefix, e)
+                found.append(None)
         return found
 
     @staticmethod
     def _read_info(array):
         name = array.prefix + "meta"
-        wwn = array.volumes()[name].wwn
-        with host.lock(name):  # so that attach() does not lose its connection to this
-            in_use = name in host.mapped(array)
+        with host.lock(name):
+            volume = array.volumes().get(name)
+            if volume is None:
+                raise host.HostError("it was deleted")
+            for path in glob.glob(disk.sr_dir("*") + "/sr.json"):
+                attached = host.load_json(path)
+                if attached["meta_wwn"] == volume.wwn:  # connect() might reconnect it
+                    return Meta(attached["meta_device"]).load()["sr"]
             try:
-                return Meta(host.connect(array, name, wwn)).load()["sr"]
+                return Meta(host.connect(array, name, volume.wwn)).load()["sr"]
             finally:
-                if not in_use:
-                    host.disconnect(array, name, wwn)
+                host.disconnect(array, name, volume.wwn)
 
     def create(self, dbg, sr_uuid, configuration, name, description):
         conf = _conf_with_password(configuration)
@@ -550,19 +557,19 @@ class SRs(api.SR_skeleton):
         conf = _conf_with_password(configuration)
         sr = conf.get("sr_uuid")
         if not sr:  # XAPI's disaster recovery cannot say which
-            found = [s["uuid"] for s in self._find(conf)]
-            if len(found) != 1:
-                raise VolumeError("missing device-config: sr_uuid, one of " +
-                                  (", ".join(found) or "none"))
-            sr = found[0]
+            found = self._find(conf)
+            if len(found) != 1 or not found[0]:
+                raise VolumeError("missing device-config: sr_uuid. The pool has %s" % (
+                    ", ".join(s["uuid"] if s else "one that cannot be read"
+                              for s in found) or "no SR"))
+            sr = found[0]["uuid"]
         array = msa.Array(sr, conf)
         vol = msa.meta_name(sr)
         meta = array.volumes().get(vol)
         if meta is None:
             raise api.SR_does_not_exist(sr)
-        with host.lock(sr):
-            with host.lock(vol):
-                device = host.connect(array, vol, meta.wwn)
+        with host.lock(sr), host.lock(vol):
+            device = host.connect(array, vol, meta.wwn)
             if Meta(device).load()["sr"]["uuid"] != sr:
                 raise VolumeError("%s belongs to another SR" % vol)
             host.save_json(disk.sr_dir(sr) + "/sr.json",
@@ -588,7 +595,7 @@ class SRs(api.SR_skeleton):
                 if f.endswith(".json") and f != "sr.json"]
 
     def detach(self, dbg, sr):
-        with host.lock(sr):
+        with host.lock(sr), host.lock(msa.meta_name(sr)):
             try:
                 store = Store(sr)
             except api.Sr_not_attached:
@@ -599,7 +606,7 @@ class SRs(api.SR_skeleton):
             os.unlink(disk.sr_dir(sr) + "/sr.json")
 
     def destroy(self, dbg, sr):
-        with host.lock(sr):
+        with host.lock(sr), host.lock(msa.meta_name(sr)):
             store = Store(sr)
             doc = store.meta.load()
             store.collect(doc)

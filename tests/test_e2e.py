@@ -219,6 +219,16 @@ class ExistingSRs(Case):
         self.assertEqual(probe(), {lab.sr: name})
         self.assertEqual(mapped(), before)
         self.assertEqual(lab.contents(disk, 1, "b"), [7])  # still attached
+        # A path that appears later is not added now: that would interrupt the SR.
+        lab.call("b", "SR.detach", sr=lab.sr)
+        paths = lab.hosts["b"]["initiators"]
+        for lab.hosts["b"]["initiators"] in (paths[:1], paths):
+            lab.save_hosts()
+            if len(lab.hosts["b"]["initiators"]) == 1:
+                lab.call("b", "SR.attach", configuration=lab.conf)
+        before = mapped()
+        self.assertEqual(probe(), {lab.sr: name})
+        self.assertEqual(mapped(), before)
         for h in "ab":
             lab.call(h, "SR.detach", sr=lab.sr)
         self.assertEqual(probe(), {lab.sr: name})
@@ -231,8 +241,11 @@ class ExistingSRs(Case):
         self.assertEqual(probe(), {lab.sr: name, other: "other"})
         self.assertEqual(probe(sr_uuid=other), {other: "other"})
         self.refused(other, lab.call, "a", "SR.attach", configuration=conf)
+        lab.api("delete/volumes/xvzzzz-meta")
         lab.call("a", "SR.attach", configuration=dict(conf, sr_uuid=other))
         lab.call("a", "SR.destroy", sr=other)
+        lab.api("create/volume/pool/A/size/8192/xvzzzz-meta")
+        self.refused("cannot be read", lab.call, "a", "SR.attach", configuration=conf)
         lab.api("delete/volumes/xvzzzz-meta")
         for h in "ab":
             self.assertEqual(lab.call(h, "SR.attach", configuration=conf), lab.sr)
