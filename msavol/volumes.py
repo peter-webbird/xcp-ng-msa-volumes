@@ -8,6 +8,7 @@ import base64
 import functools
 import logging
 import os
+import time
 import uuid
 
 import xapi.storage.api.v5.volume as api
@@ -23,6 +24,7 @@ REQUIRED = ("address", "username", "pool", "cert_sha256")
 # About where the array's own high threshold is. Past that it refuses new volumes,
 # so a lower value only helps for what it still accepts.
 MIN_FREE_GIB = "400"
+COPY_LOST = 600  # seconds without a sign of a copy before giving it up
 
 
 class VolumeError(Exception):
@@ -67,7 +69,7 @@ class Store:
         return {
             "key": key, "uuid": key, "name": rec["name"],
             "description": rec["description"], "read_write": rec["rw"],
-            "sharable": rec["sharable"], "virtual_size": rec["size"],
+            "sharable": False, "virtual_size": rec["size"],
             "physical_utilisation": allocated,
             "uri": ["msa://%s/%s" % (self.sr, key)], "keys": rec["keys"],
             "cbt_enabled": rec["cbt"],
@@ -80,15 +82,19 @@ class Store:
         stays, hidden, until its last snapshot or clone is gone.
         """
         vdis = doc["vdis"]
+        copies = {r["copy"] for r in vdis.values() if not r["deleted"]}
         progress = True
         while progress:
             progress = False
             for key, rec in list(vdis.items()):
-                if not (rec["deleted"] or rec["pending"] or rec["nodata"]):
+                if key in copies or not (
+                        rec["deleted"] or rec["pending"] or rec["nodata"]):
                     continue
                 if rec["vol"]:
                     if any(r["vol"] and r["parent"] == key for r in vdis.values()):
                         continue
+                    if rec["pending"]:
+                        self.array.abort_copy(rec["vol"])
                     try:
                         self.array.delete(rec["vol"], rec["wwn"], bool(rec["parent"]))
                     except msa.ArrayError as e:
@@ -140,19 +146,28 @@ class Store:
             doc["unsure"].remove(new["off"])
         self.meta.commit(doc)
 
-    def add(self, doc, make, **fields):
-        """Creates an array volume and its record, in crash-safe steps."""
+    def check_space(self):
         free = self.array.pool_space()
         limit = int(self.conf.get("min_free_gib", MIN_FREE_GIB))
         if free < limit * GIB:
             raise VolumeError("pool %s has %d GiB free, below min_free_gib=%d" % (
                 self.conf["pool"], free // GIB, limit))
+
+    def reserve(self, doc, **fields):
+        """A pending record for a new array volume. Commit it before creating that."""
+        self.check_space()
         key = str(uuid.uuid4())
-        rec = {"name": "", "description": "", "size": 0, "rw": True, "sharable": False,
-               "keys": {}, "parent": None, "cbt": False, "log": None, "segs": [],               "deleted": False, "nodata": False, "pending": True, "wwn": None,
+        rec = {"name": "", "description": "", "size": 0, "rw": True, "keys": {},
+               "parent": None, "cbt": False, "log": None, "segs": [], "copy": None,
+               "deleted": False, "nodata": False, "pending": True, "wwn": None,
                "vol": msa.volume_name(self.sr, key)}
         rec.update(fields)
         doc["vdis"][key] = rec
+        return key, rec
+
+    def add(self, doc, make, **fields):
+        """Creates an array volume and its record, in crash-safe steps."""
+        key, rec = self.reserve(doc, **fields)
         self.meta.commit(doc)
         # If this fails, a later collect() cleans up. Not now: after a timeout the
         # array may still be busy creating the volume.
@@ -161,6 +176,24 @@ class Store:
         rec["pending"] = False
         self.meta.commit(doc)
         return self.describe(key, rec)
+
+    def expand(self, rec, size):
+        actual = self.array.verify(rec["vol"], rec["wwn"]).size
+        if actual < size:
+            self.array.expand(rec["vol"], size - actual)
+            if self.array.verify(rec["vol"], rec["wwn"]).size < size:
+                raise VolumeError("the array did not expand the volume")
+
+    def grow_log(self, doc, key, size):
+        """Continues change tracking for a larger disk. Comes before the growth or
+        with it, as a log must never be smaller than the volume. The older logs
+        still count for the older, smaller area."""
+        rec = doc["vdis"][key]
+        if rec["log"]:
+            new = self.meta.new_log(doc, size)
+            if rec["segs"]:
+                rec["segs"].append({"snap": None, "log": new})
+            self.switch_log(doc, key, new)
 
 
 def changes(fn):
@@ -183,11 +216,12 @@ class Volumes(api.Volume_skeleton):
 
     @changes
     def create(self, store, name, description, size, sharable):
+        if sharable:
+            raise VolumeError("this SR does not support shared disks")
         size = max(size + msa.PAGE - 1, msa.PAGE) // msa.PAGE * msa.PAGE
         doc = store.meta.load()
         return store.add(doc, lambda key, vol: store.array.create(vol, size),
-                         name=name, description=description, size=size,
-                         sharable=sharable)
+                         name=name, description=description, size=size)
 
     @changes
     def destroy(self, store, key):
@@ -220,7 +254,7 @@ class Volumes(api.Volume_skeleton):
                 # The array takes the snapshot while the guest keeps writing, however
                 # long that takes. The new log starts just before, so it counts for
                 # both sides: a few blocks more than needed, but never one less.
-                new = store.meta.new_log(doc, src["log"]["size"])  # see resize()
+                new = store.meta.new_log(doc, src["log"]["size"])  # see grow_log()
                 src["segs"].append({"snap": snap, "log": new})
                 store.switch_log(doc, key, new)
             store.array.snapshot(src["vol"], vol)
@@ -236,31 +270,109 @@ class Volumes(api.Volume_skeleton):
         rec["size"] = max(rec["size"], store.array.verify(rec["vol"], rec["wwn"]).size)
         return rec
 
+    def resize(self, dbg, sr, key, new_size):
+        copy = self.start_resize(dbg, sr, key, new_size)
+        if copy:
+            try:
+                self._wait(sr, key, copy)
+                self.end_copy(dbg, sr, key, copy, True)
+            except BaseException:
+                try:
+                    self.end_copy(dbg, sr, key, copy, False)
+                except Exception as e:
+                    log.warning("the copy of %s is left for later: %s", key, e)
+                raise
+
     @changes
-    def resize(self, store, key, new_size):
+    def start_resize(self, store, key, new_size):
+        """Grows a disk. The array cannot expand a clone, so for that this starts a
+        copy to a new volume and returns its key."""
         doc = store.meta.load()
         rec = store.record(doc, key)
         size = (new_size + msa.PAGE - 1) // msa.PAGE * msa.PAGE
         if size == rec["size"]:
-            return
+            return None
         if size < rec["size"]:
             raise VolumeError("disks cannot shrink")
+        # An earlier resize may have been interrupted.
+        size = max(size, store.array.verify(rec["vol"], rec["wwn"]).size)
         if rec["parent"]:
-            raise VolumeError("the array cannot resize a clone; copy the disk first")
-        actual = store.array.verify(rec["vol"], rec["wwn"]).size
-        size = max(size, actual)  # an earlier resize may have been interrupted
-        if rec["log"]:
-            # Logs have a fixed size, so tracking starts over. This comes first:
-            # a log must never be smaller than the volume.
-            new = store.meta.new_log(doc, size)  # must not reuse the old segments
-            rec["segs"] = []
-            store.switch_log(doc, key, new)
-        if actual < size:
-            store.array.expand(rec["vol"], size - actual)
-            if store.array.verify(rec["vol"], rec["wwn"]).size < size:
-                raise VolumeError("the array did not expand the volume")
+            return self._start_copy(store, doc, key, size)
+        store.grow_log(doc, key, size)
+        store.expand(rec, size)
         rec["size"] = size
         store.meta.commit(doc)
+        return None
+
+    @staticmethod
+    def _start_copy(store, doc, key, size):
+        rec = doc["vdis"][key]
+        rec["copy"] = None
+        store.collect(doc)
+        rec["copy"], new = store.reserve(doc, size=size)
+        store.meta.commit(doc)
+        try:
+            # Opening the disk now cancels this, but a host may have it open already:
+            # xapi forgets a resize when it restarts, and then allows both.
+            in_use, sure = pool.ask_hosts("attached", store.sr, key)
+            if in_use or not sure:
+                raise VolumeError("the disk is in use, or a host did not answer")
+            new["wwn"] = store.array.copy(rec["vol"], new["vol"]).wwn
+        except Exception:
+            rec["copy"] = None
+            store.meta.commit(doc)
+            raise
+        store.meta.commit(doc)
+        return rec["copy"]
+
+    @staticmethod
+    def _wait(sr, key, copy):
+        """Until the array has copied everything. Without the SR lock, as it can take
+        hours. A copy survives a controller failover, so errors are only logged."""
+        store = Store(sr)
+        new = store.meta.load()["vdis"][copy]
+        known = time.time()
+        while True:
+            time.sleep(msa.COPY_POLL)
+            try:
+                state = store.array.copy_state(new["vol"], new["wwn"])
+                if state == "running":
+                    store.check_space()
+            except msa.ArrayError as e:
+                log.warning("cannot follow the copy of %s: %s", key, e)
+                store, state = Store(sr), "unknown"  # with a new session
+            if state == "done":
+                return
+            if state == "failed":
+                raise VolumeError("the array could not copy the disk; see its event log")
+            if state == "running":
+                known = time.time()
+            elif time.time() - known > COPY_LOST:
+                raise VolumeError("the array does not tell what became of the copy")
+
+    @changes
+    def end_copy(self, store, key, copy, complete):
+        """Swaps the two volumes, then deletes the one that is not needed. Opening
+        the disk before that calls this too, to give up the copy."""
+        doc = store.meta.load()
+        rec = store.record(doc, key)
+        if rec["copy"] != copy:
+            raise VolumeError("the disk was used while it was being resized")
+        if complete:
+            new = doc["vdis"][copy]
+            store.expand(new, new["size"])
+            store.array.protect(new["vol"])
+            for r in doc["vdis"].values():
+                if r["parent"] == key:  # the array's snapshots stay with the old one
+                    r["parent"] = copy
+            for field in ("vol", "wwn", "parent", "size"):
+                rec[field], new[field] = new[field], rec[field]
+            new.update(pending=False, deleted=True)
+        rec["copy"] = None
+        if complete:
+            store.grow_log(doc, key, rec["size"])
+        store.meta.commit(doc)
+        store.collect(doc)
 
     @changes
     def set(self, store, key, k, v):
@@ -290,9 +402,8 @@ class Volumes(api.Volume_skeleton):
         rec = store.record(doc, key)
         if rec["cbt"]:
             return
-        if not rec["rw"] or rec["sharable"]:
-            raise VolumeError("changes can only be tracked on a writable, "
-                              "non-shared disk")
+        if not rec["rw"]:
+            raise VolumeError("changes can only be tracked on a writable disk")
         rec["cbt"] = True
         size = store.array.verify(rec["vol"], rec["wwn"]).size
         store.switch_log(doc, key, store.meta.new_log(doc, size))
@@ -331,7 +442,7 @@ class Volumes(api.Volume_skeleton):
         last = len(snaps) - 1 if key2 == base_key else snaps.index(key2)
         if last < first:
             raise VolumeError("%s is newer than %s" % (key, key2))
-        size = base["size"]
+        size = doc["vdis"][key2]["size"]  # it may have grown since
         if offset != 0 or 0 <= length < size:
             raise api.Unimplemented("partial list_changed_blocks")
         # Each entry has the log that was started just before its snapshot. The last

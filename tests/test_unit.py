@@ -5,7 +5,7 @@ import unittest
 import uuid
 from unittest import mock
 
-from msavol import array, host, meta
+from msavol import array, host, meta, volumes
 
 
 class Names(unittest.TestCase):
@@ -25,7 +25,9 @@ class Names(unittest.TestCase):
                        lambda: a.expand("prod", 1),
                        lambda: a.delete("prod", None, False),
                        lambda: a.map("prod", 1, ["i"]), lambda: a.unmap("prod", ["i"]),
-                       lambda: a.protect("prod")):
+                       lambda: a.protect("prod"), lambda: a.abort_copy("prod"),
+                       lambda: a.copy("prod", a.prefix + "x"),
+                       lambda: a.copy(a.prefix + "x", "prod")):
             self.assertRaises(array.ArrayError, change)
 
 
@@ -82,6 +84,57 @@ class Replies(unittest.TestCase):
             hung.add("y")
             with self.assertRaisesRegex(array.ArrayError, "commands do not"):
                 a._login()
+
+
+class Copies(unittest.TestCase):
+    """Waiting for the array to copy a disk."""
+
+    def wait(self, *states, low=False):
+        clock, states = [0], list(states)
+
+        def look(*args):
+            state = states.pop(0) if len(states) > 1 else states[0]
+            if state == "error":
+                raise array.ArrayError("controller failover")
+            return state
+        store = mock.Mock()
+        store.meta.load.return_value = {"vdis": {"new": {"vol": "v", "wwn": "w"}}}
+        store.array.copy_state = look
+        store.check_space.side_effect = volumes.VolumeError("low") if low else None
+        with mock.patch.object(volumes, "Store", return_value=store), \
+                mock.patch("time.time", lambda: clock[0]), \
+                mock.patch("time.sleep", lambda s: clock.__setitem__(0, clock[0] + s)):
+            volumes.Volumes._wait("sr", "disk", "new")
+        return clock[0]
+
+    def test_a_long_copy_survives_errors(self):
+        self.assertEqual(self.wait(*["running"] * 1000, "error", "error", "done"), 5015)
+
+    def test_a_copy_is_given_up(self):
+        with self.assertRaisesRegex(volumes.VolumeError, "does not tell"):
+            self.wait("running", "unknown")
+        with self.assertRaisesRegex(volumes.VolumeError, "low"):
+            self.wait("running", low=True)
+
+    def test_only_its_own_event_ends_a_copy(self):
+        a = array.Array(str(uuid.uuid4()), {"address": "x", "username": "u",
+                                            "password": "p", "pool": "A"})
+        name = a.prefix + "3gg4jckx26llksv8k"
+        replies = {
+            "volumes": {"volumes": [{
+                "volume-name": name, "wwn": "600C", "total-size-numeric": 8,
+                "allocated-size-numeric": 0, "serial-number": "00c0ff71"}]},
+            "events": {"events": [
+                {"event-code": "268", "message": "completed (volume SN: 00c0ff64)"},
+                {"event-code": "251", "message": "started (SN: 00c0ff71)"}]},
+            "volume-copies": {"copy-volumes": [{"destination-volume": name}]}}
+        a.call = lambda *w: replies[w[1]]
+        self.assertEqual(a.copy_state(name, "600c"), "running")
+        replies["volume-copies"] = {}
+        self.assertEqual(a.copy_state(name, "600c"), "unknown")
+        replies["events"]["events"][0]["message"] = "completed (volume SN: 00c0ff71)"
+        self.assertEqual(a.copy_state(name, "600c"), "done")
+        self.assertEqual(a.copy_state(name, "600d"), "failed")
 
 
 class Mappings(unittest.TestCase):

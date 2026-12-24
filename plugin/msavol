@@ -29,4 +29,5 @@ def volume(session, args):
 
 if __name__ == "__main__":
     XenAPIPlugin.dispatch({"switch": _on_disk("switch"),
+                           "attached": _on_disk("attached"),
                            "flush_log": _on_disk("flush_log"), "volume": volume})

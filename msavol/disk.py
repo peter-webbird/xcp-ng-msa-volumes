@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 
-from msavol import host
+from msavol import host, pool
 from msavol.array import ArrayError
 from msavol.meta import Meta
 
@@ -76,6 +76,10 @@ class Disk:
             st = load_json(self.path)
             if st is None:
                 rec = self._record()
+                if rec["copy"]:
+                    pool.on_master("Volumes", "end_copy", self.store.sr,
+                                   [self.vdi, rec["copy"], False])
+                    rec = self._record()
                 if rec["nodata"]:
                     raise host.HostError("this snapshot's data was destroyed")
                 array = self.store.array
@@ -204,6 +208,11 @@ class Disk:
         save_json(self.path, st)
         if old and live != old:
             self._close_log(old)
+
+    def attached(self):
+        """Waits for an attach that is under way."""
+        with host.lock(self.vdi):
+            return os.path.exists(self.path)
 
     def flush_log(self, item):
         """True if this host has the log open and it is now current on disk."""

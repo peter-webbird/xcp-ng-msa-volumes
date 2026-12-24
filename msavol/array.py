@@ -21,7 +21,9 @@ PAGE = 4 << 20  # the array rounds volume sizes DOWN to this
 NOT_READY = -10399  # "The MC is not ready. Wait a few seconds then retry"
 DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
 
-Volume = namedtuple("Volume", "name wwn size allocated")
+COPY_POLL = 5  # seconds between looks at a running copy
+
+Volume = namedtuple("Volume", "name wwn size allocated serial")
 
 
 class ArrayError(Exception):
@@ -194,7 +196,8 @@ class Array:
             if name.startswith(self.prefix):
                 found[name] = Volume(name, v["wwn"].lower(),
                                      int(v["total-size-numeric"]) * BLOCK,
-                                     int(v["allocated-size-numeric"]) * BLOCK)
+                                     int(v["allocated-size-numeric"]) * BLOCK,
+                                     v["serial-number"].lower())
         return found
 
     def pool_space(self):
@@ -203,6 +206,24 @@ class Array:
             if p["name"].lower() == self.pool.lower():
                 return int(p["total-avail-numeric"]) * int(p.get("blocksize", BLOCK))
         raise ArrayError("pool %s not found" % self.pool)
+
+    def copy_state(self, name, wwn):
+        """"done", "running", "failed" or "unknown", for a volume made by copy().
+
+        The array lists a new copy at once and like any other volume, so only its
+        event log tells whether the data is there. The array deletes failed copies.
+        """
+        volume = self.volumes().get(name)
+        if volume is None or volume.wwn != wwn:
+            return "failed"
+        for event in self.call("show", "events", "last", 400).get("events", []):
+            if event["event-code"] == "268" and \
+                    "SN: %s)" % volume.serial in event["message"]:
+                return "done"
+        # shortcut: never seen with an entry on a real array, so this only looks for
+        # the name, which its event log cuts to 18 characters; see README, "Lab".
+        copies = json.dumps(self.call("show", "volume-copies"))
+        return "running" if name[:18] in copies else "unknown"
 
     def known_initiators(self, ids):
         """Those of a host's initiators that the array has seen."""
@@ -251,6 +272,21 @@ class Array:
         self._own(source)
         self._own(name)
         self.call("create", "snapshots", "volumes", source, name)
+
+    def copy(self, source, name):
+        """Starts copying a volume or snapshot to a new, independent volume."""
+        self._own(source)
+        self._own(name)
+        self.call("copy", "volume", "name", name, source)
+        return self.volumes()[name]
+
+    def abort_copy(self, name):
+        """The array then deletes the new volume."""
+        self._own(name)
+        try:
+            self.call("abort", "copy", name)
+        except ArrayError as e:
+            log.debug("%s", e)  # nothing was being copied
 
     def protect(self, name):
         """The array may otherwise delete snapshots by itself to free space."""

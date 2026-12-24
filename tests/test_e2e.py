@@ -17,6 +17,56 @@ class Case(unittest.TestCase):
         cls.addClassCleanup(cls.lab.close)
         cls.lab.setup_sr()
 
+    def tracked(self):
+        disk = self.lab.create()
+        self.lab.vol("enable_cbt", disk)
+        return disk, self.lab.vol("snapshot", disk)["key"]
+
+    def held(self, call, action):
+        """Runs action while call, in another thread, is held by a "slow-" hook."""
+        lab, done = self.lab, []
+
+        def run():
+            try:
+                done.append(call())
+            except Exception as e:
+                done.append(e)
+        t = threading.Thread(target=run)
+        t.start()
+        while not os.path.exists(lab.dir + "/slow"):
+            time.sleep(0.05)
+        try:
+            action()
+        finally:
+            os.unlink(lab.dir + "/slow")
+            t.join()
+        if isinstance(done[0], Exception):
+            raise done[0]
+        return done[0]
+
+    def written_clone(self):
+        """A clone with a 1 and a 2 in its second and third block."""
+        lab = self.lab
+        disk = lab.create()
+        lab.plug("a", disk).write(1, 1)
+        lab.unplug("a", disk)
+        clone = lab.vol("clone", disk)["key"]
+        lab.plug("a", clone).write(2, 2)
+        lab.unplug("a", clone)
+        return clone
+
+    def during_copy(self, clone, action):
+        with open(self.lab.dir + "/sim/hold-copies", "w") as hold:
+            pass
+
+        def act():
+            try:
+                action()
+            finally:
+                os.unlink(hold.name)
+        return self.held(lambda: self.lab.vol(
+            "resize", clone, crash="slow-copy_state", new_size=128 << 20), act)
+
     def refused(self, text, call, *args, **kwargs):
         with self.assertRaises(PluginError) as caught:
             call(*args, **kwargs)
@@ -55,8 +105,6 @@ class Lifecycle(Case):
         lab.unplug("a", clone)
         self.assertEqual(lab.contents(clone, 2), [3, 1])
         self.assertEqual(lab.contents(snap, 2), [1, 1])
-        self.refused("cannot resize a clone", lab.vol, "resize", clone,
-                     new_size=128 << 20)
 
         listed = {v["key"]: v for v in lab.call("a", "SR.ls", sr=lab.sr)}
         self.assertEqual(set(listed), {disk, snap, clone})
@@ -98,6 +146,8 @@ class Lifecycle(Case):
 
     def test_sr_guards(self):
         lab = self.lab
+        self.refused("shared disks", lab.vol, "create", name="ha", description="",
+                     size=4 << 20, sharable=True)
         disk = lab.create()
         self.refused("still has 1 disks", lab.call, "a", "SR.destroy", sr=lab.sr)
         lab.plug("b", disk)
@@ -247,25 +297,6 @@ class ChangedBlocks(Case):
 class Races(Case):
     number = 4
 
-    def tracked(self):
-        disk = self.lab.create()
-        self.lab.vol("enable_cbt", disk)
-        return disk, self.lab.vol("snapshot", disk)["key"]
-
-    def held(self, call, action):
-        """Runs action while call, in another thread, is held by a "slow-" hook."""
-        lab, done = self.lab, []
-        t = threading.Thread(target=lambda: done.append(call()))
-        t.start()
-        while not os.path.exists(lab.dir + "/slow"):
-            time.sleep(0.05)
-        try:
-            action()
-        finally:
-            os.unlink(lab.dir + "/slow")
-            t.join()
-        return done[0]
-
     def test_guest_keeps_writing_while_the_array_is_slow(self):
         lab = self.lab
         disk, s0 = self.tracked()
@@ -351,6 +382,37 @@ class Races(Case):
         lab.vol("destroy", s0)
         self.assertNotIn(disk, lab.document()["vdis"])
 
+
+class Growth(Case):
+    number = 5
+
+    def test_history_survives_growing(self):
+        lab = self.lab
+        disk, s0 = self.tracked()
+        lab.plug("a", disk).write(1, 1)
+        lab.unplug("a", disk)
+        lab.vol("resize", disk, new_size=128 << 20)
+        lab.vol("resize", disk, new_size=192 << 20)
+        guest = lab.plug("b", disk)
+        guest.write(2, 2)
+        guest.write(3071, 3)
+        self.assertEqual(lab.changed(s0, disk, size=192 << 20), {1, 2, 3071})
+        s1 = lab.vol("snapshot", disk)["key"]
+        self.assertEqual(lab.changed(s0, s1, size=192 << 20), {1, 2, 3071})
+        lab.unplug("b", disk)
+        lab.vol("resize", disk, new_size=256 << 20)
+        guest = lab.plug("a", disk)
+        guest.write(4095, 4)
+        self.assertEqual(lab.changed(s0, disk, size=256 << 20), {1, 2, 3071, 4095})
+        # up to a snapshot from before the last resize: its own size
+        self.assertEqual(lab.changed(s0, s1, size=192 << 20), {1, 2, 3071})
+        os.kill(guest.pid, 9)
+        time.sleep(0.2)
+        lab.unplug("a", disk)
+        self.assertEqual(lab.changed(s1, disk, size=256 << 20), set(range(4096)))
+        lab.vol("destroy", s0)
+        self.assertEqual(lab.changed(s1, disk, size=256 << 20), set(range(4096)))
+
     def test_interrupted_resize_can_be_retried(self):
         lab = self.lab
         disk, s0 = self.tracked()
@@ -375,6 +437,117 @@ class Races(Case):
         guest.write(2047, 1)
         self.assertEqual(lab.changed(s2, disk, size=128 << 20), {2047})
         lab.unplug("a", disk)
+
+
+class CloneGrowth(Case):
+    number = 6
+
+    def test_clone_can_grow(self):
+        lab = self.lab
+        others = {v["key"] for v in lab.call("a", "SR.ls", sr=lab.sr)}
+        before = set(lab.array_state())
+        disk = lab.create()
+        lab.plug("a", disk).write(1, 1)
+        lab.unplug("a", disk)
+        clone = lab.vol("clone", disk)["key"]
+        lab.vol("enable_cbt", clone)
+        s0 = lab.vol("snapshot", clone)["key"]
+        guest = lab.plug("b", clone)
+        guest.write(2, 2)
+        lab.unplug("b", clone)
+        lab.vol("resize", clone, new_size=128 << 20)
+        self.assertEqual(lab.vol("stat", clone)["virtual_size"], 128 << 20)
+        self.assertEqual(lab.vol("stat", s0)["virtual_size"], 64 << 20)
+        # On the array it is still a snapshot of the old, now hidden volume.
+        self.assertNotEqual(lab.document()["vdis"][s0]["parent"], clone)
+        guest = lab.plug("b", clone)
+        guest.write(2047, 3)
+        self.assertEqual([guest.read(n) for n in (0, 1, 2, 1024, 2047)],
+                         [0, 1, 2, 0, 3])
+        self.assertEqual(lab.changed(s0, clone, size=128 << 20), {2, 2047})
+        lab.unplug("b", clone)
+        self.assertEqual(lab.contents(s0, 3), [0, 1, 0])
+        self.assertEqual(lab.contents(disk, 3), [0, 1, 0])
+        listed = {v["key"]: v for v in lab.call("a", "SR.ls", sr=lab.sr)}
+        self.assertEqual(set(listed) - others, {disk, clone, s0})
+        self.assertLess(listed[clone]["physical_utilisation"], 32 << 20)
+        s1 = lab.vol("snapshot", clone)["key"]  # of the new volume now
+        lab.vol("resize", clone, new_size=192 << 20)  # a base volume by now
+        for key in (disk, s0, clone, s1):
+            lab.vol("destroy", key)
+        self.assertEqual(set(lab.array_state()), before)
+        self.assertFalse([n for n, v in lab.array_state().items()
+                          if v["maps"] and not n.endswith("-meta")])
+
+    def test_a_failed_copy_changes_nothing(self):
+        lab = self.lab
+        clone = self.written_clone()
+        volumes = set(lab.array_state())
+        with open(lab.dir + "/sim/fail-copies", "w") as fail:
+            pass
+        self.refused("could not copy", lab.vol, "resize", clone, new_size=128 << 20)
+        os.unlink(fail.name)
+        self.assertEqual(set(lab.array_state()), volumes)
+        self.assertEqual(lab.vol("stat", clone)["virtual_size"], 64 << 20)
+        self.assertEqual(lab.contents(clone, 3), [0, 1, 2])
+
+
+class CopyRaces(Case):
+    number = 7
+
+    def test_interrupted_growth_of_a_clone(self):
+        lab = self.lab
+        clone = self.written_clone()
+        volumes = set(lab.array_state())
+        # just after it started, while it runs, and between its end and the swap
+        for crash in ("copy", "copy_state", "protect"):
+            hold = lab.dir + "/sim/hold-copies"
+            if crash != "protect":
+                open(hold, "w").close()
+            self.assertRaises(PluginError, lab.vol, "resize", clone, crash=crash,
+                              new_size=128 << 20)
+            self.assertEqual(len(lab.array_state()), len(volumes) + 1)
+            lab.vol("destroy", lab.create())  # another disk's cleanup
+            self.assertEqual(len(lab.array_state()), len(volumes) + 1)
+            lab.plug("a", clone).write(3, 3)  # gives up the copy, also a running one
+            lab.unplug("a", clone)
+            self.assertEqual(set(lab.array_state()), volumes)
+            if crash != "protect":
+                os.unlink(hold)
+
+        def use():
+            lab.call("a", "SR.attach", configuration=lab.conf)  # toolstack restart
+            lab.vol("destroy", lab.create())
+        self.during_copy(clone, use)
+        self.assertEqual(lab.vol("stat", clone)["virtual_size"], 128 << 20)
+        self.assertEqual(lab.contents(clone, 4), [0, 1, 2, 3])
+
+    def test_no_write_is_lost_to_a_copy(self):
+        lab = self.lab
+        clone = self.written_clone()
+        volumes = set(lab.array_state())
+        # xapi restarted and started the VM before the resize got this far
+        lab.plug("b", clone)
+        self.refused("in use", lab.vol, "resize", clone, new_size=128 << 20)
+        lab.unplug("b", clone)
+        lab.hosts["b"]["down"] = True
+        lab.save_hosts()
+        try:
+            self.refused("did not answer", lab.vol, "resize", clone,
+                         new_size=128 << 20)
+        finally:
+            del lab.hosts["b"]["down"]
+            lab.save_hosts()
+
+        def start_vm():  # and that gives up the copy
+            guest = lab.plug("b", clone)
+            guest.write(4, 4)
+            lab.unplug("b", clone)
+        self.refused("could not copy", self.during_copy, clone, start_vm)
+        self.assertEqual(lab.contents(clone, 5), [0, 1, 2, 0, 4])
+        self.assertEqual(lab.vol("stat", clone)["virtual_size"], 64 << 20)
+        lab.vol("destroy", lab.create())
+        self.assertEqual(set(lab.array_state()), volumes)
 
 
 class Failures(Case):

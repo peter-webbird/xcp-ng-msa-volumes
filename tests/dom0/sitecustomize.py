@@ -19,6 +19,7 @@ if "MSAVOL_HOST" in os.environ:
     host.initiators = lambda: HOSTS[NAME]["initiators"]
     pool.is_master = lambda: HOSTS[NAME]["master"]
     disk.RESUME_AFTER = 3
+    array.COPY_POLL = 0.1
     # tcm_loop adds and removes devices by itself when the array maps a volume,
     # rejects LUN scans, and loses count if the host deletes a device.
     host._scan = lambda lun: None

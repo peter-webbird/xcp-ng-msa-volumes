@@ -12,6 +12,7 @@ Needs dm-thin, LIO and openssl. shortcut: single pool, single controller, no
 caching or failover behaviour; use a real array to test those.
 """
 import argparse
+import contextlib
 import hashlib
 import http.server
 import json
@@ -21,6 +22,7 @@ import signal
 import ssl
 import subprocess
 import threading
+import time
 import uuid
 from urllib.parse import unquote
 
@@ -144,7 +146,7 @@ class Sim:
         self.lock = threading.Lock()
         self.hba = "%s/core/iblock_%d" % (CFG, args.hba)
         os.makedirs(self.dir, exist_ok=True)
-        self.state = {"next": 1, "volumes": {}}
+        self.state = {"next": 1, "volumes": {}, "copies": {}, "events": []}
         fresh = not os.path.exists(self.dir + "/state.json")
         if not fresh:
             with open(self.dir + "/state.json") as f:
@@ -226,7 +228,7 @@ class Sim:
         used, total = run("dmsetup", "status", self.pool).split()[5].split("/")
         return (int(total) - int(used)) * PAGE, int(total) * PAGE
 
-    def _add(self, name, size, parent, priority):
+    def _add(self, name, size, parent, priority, data_of=None):
         if len(name.encode()) > 32 or re.search(r'[",<\\]', name):
             raise Refused("The name is invalid. - %s" % name)
         if name in self.state["volumes"]:
@@ -235,8 +237,8 @@ class Sim:
         serial = uuid.uuid4().hex
         v = {"id": number, "size": size, "parent": parent, "maps": {},
              "serial": serial, "wwn": "6001405" + serial[:25], "priority": priority}
-        if parent:
-            source = self.volume(parent)
+        if parent or data_of:
+            source = self.volume(parent or data_of)
             run("dmsetup", "suspend", self._dm(source))
             try:
                 self._message("create_snap %d %d" % (number, source["id"]))
@@ -265,8 +267,59 @@ class Sim:
             raise Refused("The specified name is too long.", -10175)
         self._add(name, self.volume(source)["size"], source, "medium")
 
+    def copy(self, name, source):
+        """The data is there at once, but only this simulator's own log says when a
+        real array would be ready. Until then it refuses any use of the new volume."""
+        self._add(name, self.volume(source)["size"], None, "medium", source)
+        self.state["copies"][name] = {"source": source, "started": time.time()}
+        self._event("251", "A virtual volume-copy operation started. (source: %s, "
+                    "destination: %s, SN: %s)" % (
+                        source, name[:18], self.volume(source)["serial"]))
+
+    def _event(self, code, message):
+        self.state["events"].insert(0, {"event-code": code, "message": message})
+        del self.state["events"][1000:]
+
+    def _finish_copies(self):
+        """A file "hold-copies" or "fail-copies" in the state directory delays or
+        fails them."""
+        if os.path.exists(self.dir + "/hold-copies"):
+            return
+        failed = os.path.exists(self.dir + "/fail-copies")
+        for name, c in list(self.state["copies"].items()):
+            if time.time() - c["started"] < 0.3:
+                continue
+            del self.state["copies"][name]
+            serial = self.volume(name)["serial"]
+            if failed:
+                self.delete(name, False)
+                self._event("267", "A volume-copy operation failed. (volume SN: %s)"
+                            % serial)
+            else:
+                self._event("268", "A volume-copy operation completed successfully. "
+                            "(volume SN: %s)" % serial)
+            self.save()
+
+    def _not_copying(self, name, source_too=False):
+        for new, c in self.state["copies"].items():
+            if name == new or source_too and name == c["source"]:
+                raise Refused("simulator: %s is being copied" % name)
+
+    def abort_copy(self, name):
+        if name not in self.state["copies"]:
+            raise Refused("Cannot abort because no copy operation is running on the "
+                          "specified volume.", -3515)
+        del self.state["copies"][name]
+        self.delete(name, False)
+
+    def show_copies(self):
+        found = [{"source-volume": c["source"], "destination-volume": name,
+                  "progress": "50%"} for name, c in self.state["copies"].items()]
+        return {"volume-copies": found} if found else {}
+
     def expand(self, words):
         opts, v = options(words), self.volume(words[-1])
+        self._not_copying(words[-1])
         if v["parent"]:
             raise Refused("Volume is not of type base.", -10058)
         v["size"] += int(opts["size"]) * BLOCK // PAGE * PAGE
@@ -277,6 +330,7 @@ class Sim:
 
     def delete(self, name, snapshot):
         v = self.volume(name)
+        self._not_copying(name, True)
         if bool(v["parent"]) != snapshot:
             raise Refused("The volume type is not valid for this command. - %s" % name)
         if any(o["parent"] == name for o in self.state["volumes"].values()):
@@ -301,6 +355,7 @@ class Sim:
     def map(self, words):
         opts, name = options(words[2:]), words[-1]
         v, lun = self.volume(name), int(opts["lun"])
+        self._not_copying(name)
         for who in opts["initiator"].split(","):
             ids = set(self.members(who))
             for other, o in self.state["volumes"].items():
@@ -357,6 +412,7 @@ class Sim:
         for name, v in self.state["volumes"].items():
             used = int(run("dmsetup", "status", self._dm(v)).split()[3])
             found.append({"volume-name": name, "wwn": v["wwn"].upper(),
+                          "serial-number": v["serial"],
                           "blocksize": BLOCK, "total-size-numeric": v["size"] // BLOCK,
                           "allocated-size-numeric": used,
                           "snapshot-retention-priority": v["priority"]})
@@ -370,6 +426,7 @@ class Sim:
 
     def execute(self, words):
         """Returns the reply's payload. Refused becomes an error status."""
+        self._finish_copies()
         head = tuple(words[:2])
         if head == ("show", "volumes"):
             return self.show_volumes()
@@ -381,11 +438,20 @@ class Sim:
             return self.show_host_groups()
         if head == ("show", "maps") and len(words) < 4 and "initiator" not in words:
             return self.show_maps(words[2:] or self.state["volumes"])
+        if words[:3] == ["show", "events", "last"]:
+            return {"events": self.state["events"][:int(words[3])]}
+        if head == ("show", "volume-copies"):
+            return self.show_copies()
         if head == ("create", "volume"):
             self.create_volume(words)
+        elif words[:3] == ["copy", "volume", "name"] and len(words) == 5:
+            self.copy(words[3], words[4])
+        elif head == ("abort", "copy") and len(words) == 3:
+            self.abort_copy(words[2])
         elif words[:3] == ["create", "snapshots", "volumes"] and len(words) == 5:
             self.create_snapshot(words[3], words[4])
         elif words[:3] == ["set", "volume", "snapshot-retention-priority"]:
+            self._not_copying(words[4])
             self.volume(words[4])["priority"] = words[3]
         elif head == ("expand", "volume"):
             self.expand(words)
@@ -464,6 +530,10 @@ def main():
 
         class Handler(http.server.BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"  # keeps connections open
+
+            def handle(self):
+                with contextlib.suppress(ConnectionResetError):  # the client exited
+                    super().handle()
 
             def do_GET(self):
                 body = json.dumps(sim.request(self.path, self.headers.get("sessionKey")))
