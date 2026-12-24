@@ -97,11 +97,10 @@ class Disk:
 
     def activate(self, domain):
         with host.lock(self.vdi):
-            st = self.state()
+            st, rec = self.state(), self._record()
+            if rec["incoming"]:  # xapi goes on even if Volume.compose failed
+                raise host.HostError("this disk was not moved here completely")
             if not st["active"]:
-                rec = self._record()
-                if rec["incoming"]:  # xapi goes on even if Volume.compose failed
-                    raise host.HostError("this disk was not moved here completely")
                 self.move.reopened()
                 item = rec["log"] if rec["rw"] else None
                 while item:
@@ -145,7 +144,8 @@ class Disk:
         example because another disk's copy failed. The VM may then run on for months,
         and an error at the end would kill it if it is about to go to another host."""
         try:
-            return pool.migrating(self.vdi)
+            tasks = pool.migrations(self.vdi)
+            return bool(set(tasks) & set(self.move.load()["tasks"]))
         except Exception as e:
             log.error("cannot ask xapi whether %s is being moved: %s", self.vdi, e)
             return True
@@ -199,7 +199,7 @@ class Disk:
 
     def start_move(self, remote):
         self._stop_sending()  # xapi may have given up an earlier one, see _migrating()
-        return self.move.start("send", remote)
+        return self.move.start("send", remote, tasks=pool.migrations(self.vdi))
 
     def _stop_sending(self):
         self.move.stop()
@@ -251,8 +251,9 @@ class Disk:
     def switch(self):
         """Moves a running disk to the log the metadata names. Every write is in
         one log or the other. Returns True if the disk is in use here."""
-        move = self.move.load()
-        if move and move["kind"] == "send" and move["complete"] and not self._migrating():
+        st, move = host.load_json(self.path), self.move.load()
+        if st and not st["paused"] and move and move["kind"] == "send" and \
+                move["complete"] and not self._migrating():
             self._stop_sending()
         with host.lock(self.vdi):
             st = host.load_json(self.path)

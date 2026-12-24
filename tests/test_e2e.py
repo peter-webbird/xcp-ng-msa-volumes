@@ -569,7 +569,8 @@ class Other:
     def _serve(self):
         self.conn = self.listener.accept()[0]
         try:
-            move.serve(self.conn, len(self.data), lambda name: None, self._write)
+            move.serve(self.conn, len(self.data), lambda name: None, self._write,
+                       lambda: None)
         except (OSError, move.host.HostError):
             pass
 
@@ -584,7 +585,7 @@ class MoveOut(Case):
     def start(self, disk):
         """Returns the other disk and what xapi asks the progress of."""
         lab = self.lab
-        open(lab.dir + "/migrating", "w").close()
+        open(lab.dir + "/task-1", "w").close()
         path = "%s/nbd-%s" % (lab.dir, disk[:8])
         other = Other(path, 64 << 20)
         self.uri = "msa://%s/%s" % (lab.sr, disk)
@@ -606,7 +607,7 @@ class MoveOut(Case):
 
     def end(self):
         self.detach("1")
-        os.unlink(self.lab.dir + "/migrating")
+        os.unlink(self.lab.dir + "/task-1")
 
 
 class MovesOut(MoveOut):
@@ -660,7 +661,7 @@ class MovesOut(MoveOut):
             guest.write(1, 1)
             if not again:
                 other.conn.shutdown(socket.SHUT_RDWR)
-        os.unlink(lab.dir + "/migrating")
+        os.rename(lab.dir + "/task-1", lab.dir + "/task-2")  # moves another disk
         guest.write(2, 2)
         lab.unplug("a", disk)
         self.assertEqual(lab.contents(disk, 3), [0, 1, 2])
@@ -669,7 +670,8 @@ class MovesOut(MoveOut):
         _, operation = self.start(disk)
         self.assertTrue(self.wait(operation)["complete"])
         self.detach("0")
-        os.unlink(lab.dir + "/migrating")
+        for name in ("/task-1", "/task-2"):
+            os.unlink(lab.dir + name)
         lab.vol("enable_cbt", disk)
         snap = lab.vol("snapshot", disk)["key"]
         guest.write(3, 3)
@@ -853,7 +855,7 @@ class BrokenMovesIn(MoveIn):
 
     def test_an_incomplete_disk_is_never_used(self):
         lab = self.lab
-        for how in ("killed", "disconnected", "master is gone"):
+        for how in ("killed", "disconnected", "silent", "master is gone"):
             volumes = set(lab.array_state())
             leaf, base, dummy, vm = self.start()
             vm.write(0, bytes(512))
@@ -867,8 +869,8 @@ class BrokenMovesIn(MoveIn):
                     os.kill(json.load(f)["pid"], 9)
             elif how == "disconnected":  # its tapdisk says goodbye, if it can
                 vm.sock.close()
-                time.sleep(0.5)
             if how == "master is gone":
+                vm.sock.sendall(self.bye)
                 lab.hosts["a"]["down"] = True
                 lab.save_hosts()
                 self.call("deactivate", leaf, "MIR123abc")

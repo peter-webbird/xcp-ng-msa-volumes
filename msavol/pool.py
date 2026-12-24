@@ -46,17 +46,16 @@ def secret(uuid):
         session.xenapi.session.logout()
 
 
-def migrating(vdi):
-    """Whether XAPI is moving a VM that uses this disk to other storage."""
+def migrations(vdi):
+    """XAPI's tasks that are moving a VM with this disk to other storage."""
     session = _session()
     try:
-        x = session.xenapi
+        x, found = session.xenapi, []
         for rec in x.VDI.get_all_records_where('field "location" = "%s"' % vdi).values():
             for vbd in rec["VBDs"]:
                 operations = x.VM.get_current_operations(x.VBD.get_VM(vbd))
-                if "migrate_send" in operations.values():
-                    return True
-        return False
+                found += [t for t, name in operations.items() if name == "migrate_send"]
+        return found
     finally:
         session.xenapi.session.logout()
 

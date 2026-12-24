@@ -86,16 +86,8 @@ class Client:
     def connect(cls, uri):
         parts = urlparse(uri)  # nbd+unix:///<export>?socket=<path>
         path = parse_qs(parts.query)["socket"][0]
-        for left in range(TIMEOUT, -1, -1):  # the proxy may still be starting
-            sock = socket.socket(socket.AF_UNIX)
-            try:
-                sock.connect(path)
-                break
-            except OSError:
-                sock.close()
-                if not left:
-                    raise
-                time.sleep(1)
+        sock = socket.socket(socket.AF_UNIX)
+        host.retry(lambda: sock.connect(path), TIMEOUT)  # the proxy may be starting
         return cls(sock, (parts.netloc + parts.path).strip("/").encode())
 
     def _reply(self):
@@ -121,11 +113,12 @@ class Client:
             raise host.HostError("the other side closed the connection")
 
 
-def serve(sock, size, opened, write):
+def serve(sock, size, opened, write, closed):
     """The server's side of one connection, for clients that only write. opened(name)
-    is called for each client, and write(offset, data) for each request, several at
-    once. Like tapdisk's, it starts over after a client has said goodbye, because
-    tapdisk as the client does that whenever it is paused. Returns if none follows."""
+    is called for each client, write(offset, data) for each request, several at once,
+    and closed() when a client has said goodbye and all it wrote is there. Like tapdisk's,
+    it then starts over, because tapdisk as the client does that whenever it is paused.
+    Returns if no other client follows."""
     lock = threading.Lock()
 
     def handle(handle_id, offset, data):
@@ -169,6 +162,7 @@ def serve(sock, size, opened, write):
                 room.acquire()
                 pool.submit(handle, handle_id, offset, data).add_done_callback(
                     lambda _: room.release())
+        closed()
 
 
 class Move:
@@ -192,14 +186,15 @@ class Move:
     def running(self):
         return host.locked("move-" + self.vdi)
 
-    def start(self, kind, *args):
+    def start(self, kind, *args, tasks=()):
         if self.running():
             raise host.HostError("%s is being moved already" % self.vdi)
         self.forget()
         key = str(uuid.uuid4())
         host.save_json(self.path, {
             "id": key, "kind": kind, "pid": None, "ready": False, "base": None,
-            "complete": False, "failed": False, "finished": False, "progress": 0.0})
+            "complete": False, "failed": False, "finished": False, "progress": 0.0,
+            "tasks": tasks, "closed": False})
         with host.lock("move-" + self.vdi) as f:  # the process inherits it
             subprocess.Popen(
                 [sys.executable, "-m", "msavol.move", kind, self.sr, self.vdi] +
@@ -255,8 +250,7 @@ class Move:
     def reopened(self):
         """Before the disk is opened. If the VM reboots once the copy is complete, the
         copy lacks everything from then on, and xapi may not have noticed."""
-        st = self.load()
-        if st and st["kind"] == "send" and st["complete"]:
+        if self.load():
             self.update(failed=True, finished=False)
 
     def finish(self):
@@ -278,11 +272,15 @@ class Move:
         return self.socket + ".fd"
 
     def received(self):
-        """Ends receiving. Returns the base, and whether everything is in it."""
-        alive = self.running()
+        """Ends receiving. Returns the base, and whether everything is in it. The VM's
+        tapdisk has said goodbye by now, but that may not have been handled yet."""
+        deadline, alive, st = time.time() + TIMEOUT, self.running(), self.load()
+        while alive and st["base"] and not st["closed"] and not st["failed"] \
+                and time.time() < deadline:
+            time.sleep(0.05)
+            alive, st = self.running(), self.load()
         self.stop()
-        st = self.load()
-        return st["base"], alive and not st["failed"]
+        return st["base"], alive and st["closed"] and not st["failed"]
 
 
 def receiver(sr, domain):
@@ -498,18 +496,20 @@ class Receiver:
             sockets.append(sock)
         self.move.update(ready=True)
         threading.Thread(target=self._accept, daemon=True, args=(
-            sockets[0], self._passed, lambda name: None, self.write_vm, True)).start()
-        self._accept(sockets[1], lambda conn: conn, self.use_base, self.write_base, False)
+            sockets[0], self._passed, lambda name: self.move.update(closed=False),
+            self.write_vm, lambda: self.move.update(closed=True), True)).start()
+        self._accept(sockets[1], lambda conn: conn, self.use_base, self.write_base,
+                     lambda: None, False)
 
     def _accept(self, sock, *args):
         while True:
             threading.Thread(target=self._connection, daemon=True,
                              args=(sock.accept()[0],) + args).start()
 
-    def _connection(self, conn, unwrap, opened, write, vital):
+    def _connection(self, conn, unwrap, opened, write, closed, vital):
         try:
             with unwrap(conn) as sock:
-                serve(sock, self.size, opened, write)
+                serve(sock, self.size, opened, write, closed)
         except Exception as e:
             log.info("%s: a connection ended: %s", self.move.vdi, e)
             if vital:  # the VM's tapdisk just goes on without it
@@ -543,7 +543,8 @@ def main():
         log.error("%s cannot be moved: %s", vdi, e, exc_info=True)
         move.update(failed=True)
         if kind == "send":
-            disk.end_move()
+            with host.lock("move-step-" + vdi):  # so that stop() waits for this
+                disk.end_move()
 
 
 if __name__ == "__main__":
