@@ -1,0 +1,141 @@
+#!/usr/bin/python3 -S
+"""Stands in for blktap: the same commands and the same change-log behaviour."""
+import fcntl
+import getopt
+import json
+import mmap
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+LAB = os.environ["MSAVOL_LAB"]
+SOCK = LAB + "/tap-%d"
+
+
+class Tapdisk:
+    def __init__(self):
+        self.dev = self.log = None
+        self.paused = False
+        self.cond = threading.Condition()
+
+    def _open_log(self, path):
+        if self.log:
+            self.log.close()  # like tapdisk: no msync, no "clean" flag
+        self.log = None
+        if path:
+            fd = os.open(path, os.O_RDWR)
+            self.log = mmap.mmap(fd, os.lseek(fd, 0, os.SEEK_END))
+            os.close(fd)
+
+    def open(self, device, read_only, log):
+        mode = os.O_RDONLY if read_only else os.O_RDWR
+        self.dev = os.open(device, mode | os.O_DIRECT)
+        self._open_log(log)
+
+    def close(self):
+        os.close(self.dev)
+        self.dev = None
+        self._open_log(None)
+
+    def pause(self):
+        with self.cond:
+            self.paused = True
+
+    def unpause(self, log):
+        with self.cond:
+            self._open_log(log)
+            self.paused = False
+            self.cond.notify_all()
+
+    def write(self, block, byte):
+        """Fills one 64 KiB block, as a guest would."""
+        with self.cond:
+            self.cond.wait_for(lambda: not self.paused)
+            if self.log:
+                self.log[48 + block // 8] |= 1 << block % 8
+            buf = mmap.mmap(-1, 65536)
+            buf.write(bytes([byte]) * 65536)
+            os.lseek(self.dev, block * 65536, os.SEEK_SET)
+            assert os.writev(self.dev, [buf]) == 65536
+
+    def read(self, block):
+        with self.cond:
+            self.cond.wait_for(lambda: not self.paused)
+            buf = mmap.mmap(-1, 65536)
+            os.lseek(self.dev, block * 65536, os.SEEK_SET)
+            os.readv(self.dev, [buf])
+            data = buf[:]
+            assert data == data[:1] * 65536, "torn block %d" % block
+            return data[0]
+
+    def serve(self, conn):
+        with conn, conn.makefile("rw") as f:
+            for line in f:
+                name, args = json.loads(line)
+                try:
+                    reply = [None, getattr(self, name)(*args)]
+                except Exception as e:
+                    reply = [repr(e), None]
+                f.write(json.dumps(reply) + "\n")
+                f.flush()
+
+
+def call(pid, name, *args):
+    with socket.socket(socket.AF_UNIX) as s:
+        s.connect(SOCK % pid)
+        with s.makefile("rw") as f:
+            f.write(json.dumps([name, args]) + "\n")
+            f.flush()
+            error, result = json.loads(f.readline())
+    if error:
+        sys.exit(error)
+    return result
+
+
+def daemon():
+    tap = Tapdisk()
+    s = socket.socket(socket.AF_UNIX)
+    s.bind(SOCK % os.getpid())
+    s.listen(64)
+    while True:
+        threading.Thread(target=tap.serve, args=(s.accept()[0],), daemon=True).start()
+
+
+def main():
+    command = sys.argv[1]
+    opts = dict(getopt.getopt(sys.argv[2:], "p:m:a:RC:c:")[0])
+    pid = int(opts.get("-p", 0))
+    if command == "daemon":
+        daemon()
+    elif command == "spawn":
+        p = subprocess.Popen([sys.executable, "-S", __file__, "daemon"],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+        while not os.path.exists(SOCK % p.pid):
+            time.sleep(0.01)
+        print(p.pid)
+    elif command == "allocate":
+        with open(LAB + "/minor", "a+") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            f.write("x")
+            f.flush()
+            print("/dev/xen/blktap-2/tapdev%d" % f.tell())
+    elif command == "open":
+        call(pid, "open", opts["-a"].split(":", 1)[1], "-R" in opts, opts.get("-C"))
+    elif command == "unpause":
+        call(pid, "unpause", opts.get("-c"))
+    elif command in ("close", "pause"):
+        call(pid, command)
+    elif command == "detach":
+        os.kill(pid, 9)
+        os.unlink(SOCK % pid)
+    elif command not in ("attach", "free"):
+        sys.exit("unknown command " + command)
+
+
+if __name__ == "__main__":
+    main()

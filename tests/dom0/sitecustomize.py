@@ -1,0 +1,85 @@
+"""Makes one process behave as if it ran on simulated host $MSAVOL_HOST."""
+import json
+import logging
+import os
+import subprocess
+import time
+import types
+
+if "MSAVOL_HOST" in os.environ:
+    from msavol import array, disk, host, meta, pool
+
+    NAME = os.environ["MSAVOL_HOST"]
+    LAB = os.environ["MSAVOL_LAB"]
+    with open(LAB + "/hosts.json") as f:
+        HOSTS = json.load(f)
+    host.RUN = "%s/%s/run" % (LAB, NAME)
+    host.TAP_CTL = os.path.dirname(os.path.abspath(__file__)) + "/tap-ctl"
+    host.scsi_hosts = lambda: HOSTS[NAME]["scsi"]
+    host.initiators = lambda: HOSTS[NAME]["initiators"]
+    pool.is_master = lambda: HOSTS[NAME]["master"]
+    disk.RESUME_AFTER = 3
+    # tcm_loop adds and removes devices by itself when the array maps a volume,
+    # rejects LUN scans, and loses count if the host deletes a device.
+    host._scan = lambda lun: None
+    host._drop = lambda name: None
+
+    def call_plugin(target, plugin, function, args):
+        if HOSTS[target].get("down"):
+            raise RuntimeError("HOST_OFFLINE")
+        return subprocess.run(
+            [LAB + "/root/etc/xapi.d/plugins/" + plugin, function, json.dumps(args)],
+            env=dict(os.environ, MSAVOL_HOST=target, MSAVOL_CALLED="1",
+                     MSAVOL_CRASH=crash if crash.startswith("host-") else ""), check=True,
+            stdout=subprocess.PIPE, universal_newlines=True).stdout
+
+    logging.basicConfig(filename="%s/%s.log" % (LAB, NAME), level=logging.DEBUG,
+                        format="%(asctime)s %(process)d %(message)s")
+
+    N = types.SimpleNamespace
+    xenapi = N(
+        host=N(get_all=lambda: list(HOSTS), call_plugin=call_plugin),
+        pool=N(get_all=lambda: ["pool"], get_master=lambda _: next(
+            h for h in HOSTS if HOSTS[h]["master"])),
+        secret=N(get_by_uuid=lambda u: u, get_value=lambda u: {"s-1": "sim"}[u]),
+        session=N(logout=lambda: None))
+    pool._session = lambda: N(xenapi=xenapi)
+
+    # MSAVOL_CRASH=<Array or Meta method>: die right after it.
+    # MSAVOL_CRASH=no-<Array method>: the array refuses it.
+    # MSAVOL_CRASH=slow-<Array method>: wait until the test removes $LAB/slow.
+    # MSAVOL_CRASH=ask-<function>: die instead of asking the hosts.
+    # MSAVOL_CRASH=host-<function>: the host's plugin dies instead of calling it.
+    crash = os.environ.get("MSAVOL_CRASH", "")
+    if crash.startswith("host-"):
+        if "MSAVOL_CALLED" in os.environ:
+            setattr(host, crash[5:], lambda *args: os._exit(9))
+            del os.environ["MSAVOL_CRASH"]  # not in its watchdog
+    elif crash.startswith("ask-"):
+        ask = pool.ask_hosts
+        pool.ask_hosts = lambda function, *args: os._exit(9) \
+            if function == crash[4:] else ask(function, *args)
+    elif crash.startswith("slow-"):
+        owner = array.Array if hasattr(array.Array, crash[5:]) else meta.Meta
+        slow = getattr(owner, crash[5:])
+
+        def and_wait(*args, **kwargs):
+            setattr(owner, crash[5:], slow)  # only the first time
+            result = slow(*args, **kwargs)
+            open(LAB + "/slow", "w").close()
+            while os.path.exists(LAB + "/slow"):
+                time.sleep(0.05)
+            return result
+        setattr(owner, crash[5:], and_wait)
+    elif crash.startswith("no-"):
+        def refuse(*args, **kwargs):
+            raise array.ArrayError("refused for this test")
+        setattr(array.Array, crash[3:], refuse)
+    elif crash:
+        owner = array.Array if hasattr(array.Array, crash) else meta.Meta
+        real = getattr(owner, crash)
+
+        def and_die(*args, **kwargs):
+            real(*args, **kwargs)
+            os._exit(9)
+        setattr(owner, crash, and_die)

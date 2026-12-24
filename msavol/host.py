@@ -1,0 +1,299 @@
+"""This host's side: SCSI paths, multipath, device-mapper and tapdisk."""
+import contextlib
+import fcntl
+import glob
+import logging
+import os
+import random
+import re
+import signal
+import subprocess
+import time
+
+log = logging.getLogger("msavol")
+
+RUN = "/var/run/msavol"
+LUNS = range(64, 255)  # clear of hand-made mappings; some HBAs stop at 255
+SCSI_ID = "/usr/lib/udev/scsi_id"
+
+
+class HostError(Exception):
+    pass
+
+
+def run(*cmd):
+    p = subprocess.run([str(c) for c in cmd], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                       universal_newlines=True)
+    log.debug("%s -> %d", " ".join(str(c) for c in cmd), p.returncode)
+    if p.returncode:
+        raise HostError("%s: %s" % (cmd[0], (p.stderr or p.stdout).strip()))
+    return p.stdout.strip()
+
+
+def retry(fn, times=5, delay=1):
+    for left in range(times - 1, -1, -1):
+        try:
+            return fn()
+        except (HostError, OSError):
+            if not left:
+                raise
+            time.sleep(delay)
+
+
+@contextlib.contextmanager
+def lock(name):
+    os.makedirs(RUN + "/locks", mode=0o700, exist_ok=True)
+    with open("%s/locks/%s" % (RUN, name), "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+def _read(path):
+    with open(path) as f:
+        return f.read().strip()
+
+
+def _write(path, text):
+    with open(path, "w") as f:
+        f.write(text)
+
+
+# -- SCSI ------------------------------------------------------------------
+
+def scsi_hosts():
+    return sorted(os.path.basename(p) for p in
+                  glob.glob("/sys/class/fc_host/host*")
+                  + glob.glob("/sys/class/iscsi_host/host*"))
+
+
+def initiators():
+    ids = [_read(p)[2:] for p in glob.glob("/sys/class/fc_host/host*/port_name")]
+    if glob.glob("/sys/class/iscsi_host/host*"):
+        ids += re.findall(r"^InitiatorName=(\S+)",
+                          _read("/etc/iscsi/initiatorname.iscsi"), re.M)
+    return ids
+
+
+def _disks():
+    """[(LUN, sdX)] behind the SAN-facing SCSI hosts."""
+    hosts, found = scsi_hosts(), []
+    for path in glob.glob("/sys/block/sd*"):
+        with contextlib.suppress(OSError):  # it may be going away
+            hctl = os.path.basename(os.readlink(path + "/device")).split(":")
+            if "host" + hctl[0] in hosts:
+                found.append((int(hctl[3]), os.path.basename(path)))
+    return found
+
+
+def _identity(disk):
+    """Asks the device itself: sysfs would repeat what was true when scanned."""
+    try:
+        return run(SCSI_ID, "-g", "-u", "-d", "/dev/" + disk)
+    except HostError:
+        return None
+
+
+def _scanned_identity(disk):
+    try:
+        return _read("/sys/block/%s/device/wwid" % disk).replace("naa.", "3")
+    except OSError:
+        return None
+
+
+def _drop(disk):
+    log.info("removing SCSI device %s", disk)
+    with contextlib.suppress(OSError):
+        _write("/sys/block/%s/device/delete" % disk, "1")
+
+
+def _scan(lun):
+    for h in scsi_hosts():
+        _write("/sys/class/scsi_host/%s/scan" % h, "- - %d" % lun)
+
+
+def _multipathed():
+    return subprocess.call(["/sbin/pidof", "-s", "multipathd"],
+                           stdout=subprocess.DEVNULL) == 0
+
+
+def _wait_for_disk(scsi_id, lun):
+    mapper = "/dev/mapper/" + scsi_id
+    deadline = time.time() + 45
+    while time.time() < deadline:
+        _scan(lun)
+        for _ in range(10):
+            ours = []
+            # Other arrays may use the same LUN, so leave their disks alone.
+            for disk in [d for n, d in _disks() if n == lun]:
+                if _identity(disk) != scsi_id:
+                    continue
+                if _scanned_identity(disk) in (scsi_id, None):
+                    ours.append(disk)
+                else:  # the kernel still takes it for this LUN's previous volume
+                    _drop(disk)
+            if ours and not _multipathed():
+                if os.path.exists("/dev/" + ours[0]):
+                    return "/dev/" + ours[0]
+            elif ours:
+                if os.path.exists(mapper):
+                    return mapper
+                with contextlib.suppress(HostError):
+                    run("/usr/sbin/multipath", "-a", "/dev/" + ours[0])
+                    run("/usr/sbin/multipath", "-r", scsi_id)
+            time.sleep(0.5)
+    raise HostError("%s did not appear at LUN %d" % (scsi_id, lun))
+
+
+def connect(array, name, wwn):
+    """Maps a volume to this host only and returns its block device."""
+    with lock("lun"):
+        mine = array.known_initiators(initiators())
+        if not mine:
+            raise HostError("the array does not know any initiator of this host")
+        maps = array.visible(mine)
+        current = maps.get(name, {})
+        # Reuse a mapping only if it covers every path at the same LUN.
+        if len(set(current.values())) == 1 and not set(current) < set(mine):
+            lun = set(current.values()).pop()
+        else:
+            if current:
+                _forget("3" + wwn)
+                array.unmap(name, list(current))
+            used = {n for m in maps.values() for n in m.values()}
+            free = [n for n in LUNS if n not in used]
+            if not free:
+                raise HostError("no free LUN left on this host")
+            lun = random.choice(free)  # avoids reusing one just released
+            array.map(name, lun, mine)
+        return _wait_for_disk("3" + wwn, lun)
+
+
+def _forget(scsi_id):
+    """Removes every local device of a volume."""
+    mapper = "/dev/mapper/" + scsi_id
+    if os.path.exists(mapper):
+        run("/usr/sbin/blockdev", "--flushbufs", mapper)
+        retry(lambda: run("/usr/sbin/multipath", "-f", scsi_id))
+        with contextlib.suppress(HostError):
+            run("/usr/sbin/multipath", "-w", scsi_id)
+    for _, disk in _disks():
+        if scsi_id in (_scanned_identity(disk), _identity(disk)):
+            with contextlib.suppress(HostError):  # the path may be down
+                run("/usr/sbin/blockdev", "--flushbufs", "/dev/" + disk)
+            _drop(disk)
+
+
+def disconnect(array, name, wwn):
+    """Removes every local trace of a volume, then its mapping."""
+    with lock("lun"):
+        _forget("3" + wwn)
+        current = array.visible(array.known_initiators(initiators())).get(name)
+        if current:
+            array.unmap(name, list(current))
+
+
+def mapped(array):
+    """Names of all volumes mapped to this host, any owner."""
+    return array.visible(array.known_initiators(initiators()))
+
+
+# -- device-mapper (exposes one change log inside the metadata volume) ------
+
+def dm_path(name):
+    return "/dev/mapper/" + name
+
+
+def dm_create(name, device, offset, length):
+    if not os.path.exists(dm_path(name)):
+        run("/usr/sbin/dmsetup", "create", name, "--table",
+            "0 %d linear %s %d" % (length // 512, device, offset // 512))
+
+
+def dm_flush(name):
+    fd = os.open(dm_path(name), os.O_RDWR)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def dm_remove(name):
+    if os.path.exists(dm_path(name)):
+        dm_flush(name)
+        run("/usr/sbin/blockdev", "--flushbufs", dm_path(name))
+        retry(lambda: run("/usr/sbin/dmsetup", "remove", name))
+
+
+# -- tapdisk ---------------------------------------------------------------
+
+TAP_CTL = "/usr/sbin/tap-ctl"
+TAPDEV = "/dev/xen/blktap-2/tapdev"
+
+
+def _leave_service_cgroup(pid):
+    """A tapdisk starts inside xapi-storage-script's cgroup, and systemd would
+    kill it, and the VM's disk, when that service restarts."""
+    with contextlib.suppress(OSError):
+        subprocess.call(["/usr/bin/cgclassify", str(pid)],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    root = "/sys/fs/cgroup/systemd/"
+    for group in ("control.slice/forkexecd.service/", ""):
+        try:
+            _write(root + group + "cgroup.procs", str(pid))
+            return
+        except OSError as e:
+            log.debug("cgroup %s: %s", group, e)
+    log.warning("tapdisk %s would not survive a xapi-storage-script restart", pid)
+
+
+def tap_create():
+    pid = int(run(TAP_CTL, "spawn"))
+    try:
+        _leave_service_cgroup(pid)
+        minor = int(run(TAP_CTL, "allocate").rsplit("tapdev", 1)[1])
+        try:
+            run(TAP_CTL, "attach", "-p", pid, "-m", minor)
+        except HostError:
+            run(TAP_CTL, "free", "-m", minor)
+            raise
+    except Exception:
+        os.kill(pid, signal.SIGTERM)
+        raise
+    return pid, minor
+
+
+def tap_open(pid, minor, device, read_only, log_path):
+    cmd = [TAP_CTL, "open", "-p", pid, "-m", minor, "-a", "aio:" + device]
+    if read_only:
+        cmd.append("-R")
+    if log_path:
+        cmd += ["-C", log_path]
+    run(*cmd)
+
+
+def tap_close(pid, minor):
+    """False if the tapdisk had already died, so its last writes are unknown."""
+    if not os.path.exists("/proc/%d" % pid):
+        log.error("tapdisk %d died while a disk was open", pid)
+        return False
+    run(TAP_CTL, "close", "-p", pid, "-m", minor)
+    return True
+
+
+def tap_free(pid, minor):
+    if os.path.exists("/proc/%d" % pid):
+        run(TAP_CTL, "detach", "-p", pid, "-m", minor)
+    run(TAP_CTL, "free", "-m", minor)
+
+
+def tap_pause(pid, minor):
+    run(TAP_CTL, "pause", "-p", pid, "-m", minor)
+
+
+def tap_unpause(pid, minor, log_path):
+    """Without a log path tapdisk stops logging, so always pass the current one."""
+    cmd = [TAP_CTL, "unpause", "-p", pid, "-m", minor]
+    if log_path:
+        cmd += ["-c", log_path]
+    run(*cmd)

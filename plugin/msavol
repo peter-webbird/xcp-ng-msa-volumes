@@ -1,0 +1,32 @@
+#!/usr/bin/python3
+"""XAPI host plugin: lets the pool master reach disks open on other hosts."""
+import json
+
+import XenAPIPlugin
+import xapi.storage.log  # noqa: F401  (sends logging to SMlog)
+from xapi.storage.api.v5.volume import Sr_not_attached
+
+from msavol.disk import Disk
+from msavol.volumes import SRs, Store, Volumes
+
+
+def _on_disk(method):
+    def call(session, args):
+        sr, vdi, *rest = json.loads(args["args"])
+        try:
+            store = Store(sr)
+        except Sr_not_attached:  # so none of its disks can be open here
+            return json.dumps(None)
+        return json.dumps(getattr(Disk(store, vdi), method)(*rest))
+    return call
+
+
+def volume(session, args):
+    group, method, sr, *rest = json.loads(args["args"])
+    target = {"SRs": SRs, "Volumes": Volumes}[group]()
+    return json.dumps(getattr(target, method)("plugin", sr, *rest))
+
+
+if __name__ == "__main__":
+    XenAPIPlugin.dispatch({"switch": _on_disk("switch"),
+                           "flush_log": _on_disk("flush_log"), "volume": volume})

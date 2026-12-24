@@ -1,0 +1,218 @@
+import contextlib
+import os
+import tempfile
+import unittest
+import uuid
+from unittest import mock
+
+from msavol import array, host, meta
+
+
+class Names(unittest.TestCase):
+    def test_names_fit_and_belong_to_one_sr(self):
+        sr = "00000000-0000-4000-8000-00000000abcd"
+        name = array.volume_name(sr, "ffffffff-ffff-4fff-bfff-ffffffffffff")
+        self.assertEqual(len(name), 32)
+        self.assertTrue(name.startswith(array.prefix(sr)))
+        self.assertNotEqual(array.prefix(sr), array.prefix(sr[:-1] + "e"))
+
+    def test_foreign_volumes_are_refused(self):
+        a = array.Array(str(uuid.uuid4()), {"address": "x", "username": "u",
+                                            "password": "p", "pool": "A"})
+        a.call = lambda *w: self.fail("reached the array: %s" % (w,))
+        for change in (lambda: a.create("prod", 1), lambda: a.snapshot("prod", "x"),
+                       lambda: a.snapshot(a.prefix + "x", "prod"),
+                       lambda: a.expand("prod", 1),
+                       lambda: a.delete("prod", None, False),
+                       lambda: a.map("prod", 1, ["i"]), lambda: a.unmap("prod", ["i"]),
+                       lambda: a.protect("prod")):
+            self.assertRaises(array.ArrayError, change)
+
+
+class Replies(unittest.TestCase):
+    def ask(self, *codes):
+        """Calls once, with the array answering these return codes in turn."""
+        a = array.Array(str(uuid.uuid4()), {"address": "x", "username": "u",
+                                            "password": "p", "pool": "A"})
+        a.session, self.asked = "s", 0
+
+        def get(*args):
+            self.asked += 1
+            if codes[self.asked - 1] is None:
+                raise OSError("timed out")
+            return {"status": [{"return-code": codes[self.asked - 1]}]}
+        a._get = get
+        with mock.patch("time.sleep"):
+            return a.call("create", "volume")
+
+    def test_a_warning_is_a_success(self):
+        self.ask(-1001)
+        self.assertRaises(array.ArrayError, self.ask, -10007)
+
+    def test_only_a_busy_array_is_asked_again(self):
+        self.ask(-10399, -10399, 0)
+        self.assertEqual(self.asked, 3)
+        self.assertRaises(array.ArrayError, self.ask, None, 0)
+        self.assertEqual(self.asked, 1)  # it may have been carried out
+
+    def test_login_waits_for_busy_controllers(self):
+        a = array.Array(str(uuid.uuid4()), {"address": "x,y", "username": "u",
+                                            "password": "p", "pool": "A"})
+        replies = [(-10399, 1), (-10399, 1), (1, 0)]
+        a._get = lambda *args: {"status": [dict(zip(
+            ("return-code", "response-type-numeric"), replies.pop(0)), response="key")]}
+        with mock.patch("time.sleep"), mock.patch("atexit.register"):
+            a._login()
+        self.assertEqual((a.session, a.address), ("key", "x"))
+
+
+class Mappings(unittest.TestCase):
+    """The replies are cut down from a real MSA 2060 (firmware IN210P003)."""
+
+    HOSTS = {"host-group": [
+        {"serial-number": "g1", "host": [
+            {"serial-number": "h1", "initiator": [{"id": "w1"}, {"id": "w2"}]},
+            {"serial-number": "h2", "initiator": [{"id": "w3"}]}]},
+        {"serial-number": "UNGROUPEDHOSTS", "host": [{"serial-number": "NOHOST"}]}],
+        "host": [{"serial-number": "NOHOST"}]}
+
+    def array(self, maps):
+        a = array.Array(str(uuid.uuid4()), {"address": "x", "username": "u",
+                                            "password": "p", "pool": "A"})
+        views = [{"volume-name": n, "volume-view-mappings": [
+            {"lun": lun, "identifier": i, "nickname": nick}]} for n, lun, i, nick in maps]
+        a.call = lambda *w: self.HOSTS if w[1] == "host-groups" else {
+            "volume-group-view": [], "volume-view": views}
+        return a
+
+    def test_mappings_of_the_group_and_host_count(self):
+        a = self.array([("OtherLun", "3", "g1", "Servers.*.*"),
+                        ("one", "4", "h1", "host1.*"), ("two", "5", "w1", "host12"),
+                        ("other", "6", "h2", "host2.*"), ("none", "", "w1", "")])
+        self.assertEqual(a.visible(["w1", "w2"]), {
+            "OtherLun": {"Servers.*.*": 3}, "one": {"host1.*": 4},
+            "two": {"w1": 5}})
+
+    def test_lun_choice_avoids_the_groups_luns(self):
+        a = self.array([("OtherLun", str(n), "g1", "G.*.*") for n in host.LUNS
+                        if n != 99])
+        views = a.call("show", "maps")["volume-view"]
+        for n, v in enumerate(views):
+            v["volume-name"] += str(n)
+        a.known_initiators = lambda ids: ["w1", "w2"]
+        made = []
+        a.map = lambda *args: made.append(args)
+        with mock.patch.multiple(host, initiators=lambda: [], _wait_for_disk=lambda *a: a,
+                                 lock=lambda name: contextlib.suppress()):
+            self.assertEqual(host.connect(a, "x", "6"), ("36", 99))
+        self.assertEqual(made, [("x", 99, ["w1", "w2"])])
+
+    def test_other_arrays_disks_at_the_same_lun_are_left_alone(self):
+        live = {"sda": "3other", "sdb": "3ours", "sdc": "3ours"}
+        scanned = {"sda": "3other", "sdb": "3previous", "sdc": "3ours"}
+        dropped = []
+        with mock.patch.multiple(
+                host, _disks=lambda: [(70, d) for d in live], _identity=live.get,
+                _scanned_identity=scanned.get, _drop=dropped.append,
+                _scan=lambda lun: None, _multipathed=lambda: False), \
+                mock.patch("os.path.exists", return_value=True):
+            self.assertEqual(host._wait_for_disk("3ours", 70), "/dev/sdc")
+        self.assertEqual(dropped, ["sdb"])
+
+    def test_a_group_is_never_unmapped(self):
+        a = self.array([])
+        self.assertRaises(array.ArrayError, a.unmap, a.prefix + "x", ["G.*.*"])
+
+
+class Metadata(unittest.TestCase):
+    def setUp(self):
+        # O_DIRECT needs a real filesystem, not tmpfs.
+        self.file = tempfile.NamedTemporaryFile(dir="/var/tmp")
+        self.addCleanup(self.file.close)
+        self.file.truncate(meta.VOLUME_SIZE)
+        self.meta = meta.Meta(self.file.name)
+        self.doc = {"sr": {}, "vdis": {}, "leaked": [], "unsure": []}
+        self.meta.format(self.doc)
+
+    def add_disk(self, size=1 << 30, clean=True):
+        rec = {"log": None, "segs": []}
+        rec["log"] = self.meta.new_log(self.doc, size)
+        self.meta.set_clean(rec["log"], clean)
+        self.doc["unsure"].clear()
+        self.doc["vdis"][str(uuid.uuid4())] = rec
+        return rec["log"]
+
+    def test_torn_commit_keeps_the_previous_document(self):
+        self.doc["n"] = 1
+        self.meta.commit(self.doc)
+        self.doc["n"] = 2
+        self.meta.commit(self.doc)
+        with open(self.file.name, "r+b") as f:
+            f.seek((self.meta.seq % 2) * meta.SLOT + meta.SECTOR + 3)
+            f.write(b"\0\0\0")
+        self.assertEqual(meta.Meta(self.file.name).load()["n"], 1)
+
+    def test_second_writer_is_refused(self):
+        other = meta.Meta(self.file.name)
+        doc = other.load()
+        self.meta.commit(self.doc)
+        self.assertRaises(meta.MetaError, other.commit, doc)
+
+    def test_logs_never_overlap_and_space_is_reused(self):
+        logs = [self.add_disk(s << 40) for s in (1, 64, 2, 1)]
+        spans = sorted((g["off"], g["off"] + self.meta.log_length(g["size"]))
+                       for g in logs)
+        for (_, end), (start, _) in zip(spans, spans[1:]):
+            self.assertLessEqual(end, start)
+        first = min(self.doc["vdis"], key=lambda k: self.doc["vdis"][k]["log"]["off"])
+        gone = self.doc["vdis"].pop(first)["log"]
+        self.assertEqual(self.add_disk(gone["size"])["off"], gone["off"])
+
+    def test_reader_never_gets_a_document_older_than_its_start(self):
+        for n in (1, 2):
+            self.doc["n"] = n
+            self.meta.commit(self.doc)
+        reader, slots = meta.Meta(self.file.name), []
+        real = reader._slot
+
+        def slot(index):  # the older slot was read, then two commits happen
+            slots.append(index)
+            found = real(index)
+            if len(slots) == 1:
+                for n in (3, 4):
+                    self.doc["n"] = n
+                    self.meta.commit(self.doc)
+            return None if len(slots) == 2 else found  # torn at that moment
+        reader._slot = slot
+        self.assertEqual(reader.load()["n"], 4)
+
+    def test_unclean_log_means_everything_changed(self):
+        item = self.add_disk()
+        self.assertEqual(self.meta.bitmap(self.doc, item), 0)
+        self.meta.set_clean(item, False)
+        self.assertEqual(self.meta.bitmap(self.doc, item), (1 << 16384) - 1)
+        self.assertEqual(self.meta.bitmap(self.doc, item, flushed=True), 0)
+        self.doc["unsure"].append(item["off"])
+        self.assertEqual(self.meta.bitmap(self.doc, item, flushed=True),
+                         (1 << 16384) - 1)
+
+    def test_xapi_bit_order(self):
+        self.assertEqual(meta.xapi_bitmap(1 | 1 << 9, 16 * 65536), b"\x80\x40")
+
+    def test_header_matches_the_real_cbt_tool(self):
+        tool = os.environ.get("CBT_UTIL")
+        if not tool:
+            self.skipTest("set CBT_UTIL to blktap's cbt-util")
+        import subprocess
+        item = self.add_disk(clean=False)
+        with tempfile.NamedTemporaryFile() as f:
+            f.write(self.meta._read(item["off"], self.meta.log_length(item["size"])))
+            f.flush()
+            size, flag = [subprocess.check_output(
+                [tool, "get", "-n", f.name, what], universal_newlines=True).strip()
+                for what in ("-s", "-f")]
+        self.assertEqual((size, flag), (str(1 << 30), "0"))
+
+
+if __name__ == "__main__":
+    unittest.main()

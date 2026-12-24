@@ -1,0 +1,121 @@
+# xcp-ng-msa-volumes
+
+An XCP-ng 8.3 storage driver that gives every VM disk its own thin volume on an
+HPE MSA 2060 (Fibre Channel or iSCSI). The array makes the snapshots and clones,
+so a snapshot costs only the blocks that change afterwards. There is no LVM, no
+VHD chain and no coalescing, and it installs beside the stock drivers without
+changing them.
+
+**Status: prototype.** It passes its tests against simulated hosts and a
+simulated array. It has never run on a real XCP-ng host. Do the
+[lab test](#lab) before it goes near production.
+
+## What works
+
+| | |
+|---|---|
+| Create, delete, grow a disk | yes (a clone cannot grow, the array does not allow it) |
+| Snapshot, revert, clone, snapshot of a running VM | yes, made by the array |
+| Live migration of a VM between hosts of the pool | yes |
+| Changed block tracking for Xen Orchestra backups and replication | yes |
+| Live migration of a *disk* to or from this SR | no: shut the VM down, or use replication |
+| Snapshot with memory | not tested |
+
+Things to know before choosing it:
+
+- **Starting a VM, taking a snapshot and creating a disk need the array's
+  management network.** Running VMs do not.
+- The array allows 512 snapshots with the extended licence, and 1023 volumes per
+  host. Clones count as snapshots.
+- A deleted disk keeps its space until its last snapshot or clone is deleted too.
+- A pool that fills up stops writes for everything in it. The driver refuses new
+  disks and snapshots below `min_free_gib` (default 400, about where the array's own
+  high threshold is),
+  but it cannot stop existing disks from growing. Watch the pool's free space.
+  Past its high threshold an overcommitted pool also switches off write-back
+  caching, which slows down every write.
+- The array's management controllers can become very slow when several clients use
+  them, seen on a real MSA with its web pages open. Snapshots then take longer, but
+  running VMs do not wait for them. The driver waits up to 3 minutes for a
+  command.
+
+## Install
+
+Build the package with `rpm/build.sh` on any Linux machine that has `rpmbuild`. Then,
+on every host of the pool:
+
+    yum install ./xcp-ng-msa-volumes-0.1-1.noarch.rpm
+    xe-toolstack-restart
+
+On the array, create a user with the *standard* role for this driver, and enable
+overcommit on the pool. Then, once per pool:
+
+    xe sr-create type=msa-vol shared=true content-type=user name-label="MSA A" \
+      device-config:address=<controller A>,<controller B> \
+      device-config:username=<user> device-config:password=<password> \
+      device-config:pool=A device-config:cert_sha256=<fingerprint>
+
+The pool needs more than about 400 GiB free. Past its high threshold (`show pools`
+lists it) the array itself refuses to create volumes, starting with this SR's own
+small one, so lowering `min_free_gib` does not help. Free some space first.
+
+In Xen Orchestra, backup and replication jobs need *Use NBD* and changed block
+tracking (CBT) switched on. Without them every run copies the whole disk.
+
+## How it stays safe
+
+- Every command that changes the array refuses a volume whose name lacks this SR's
+  own prefix (`xv` + 4 characters + `-`). Deleting also checks the volume's WWN.
+- Each volume is mapped only to the host using it, at LUN 64 to 254. Mappings of
+  other volumes, including host group mappings, are read to avoid their LUNs, and
+  never changed.
+- Array volumes are deleted only because the driver's records say so, never because
+  a record is missing. Records are written before and after each change, in two
+  alternating copies on a small volume named `...-meta`.
+- If anything about the change tracking is uncertain (a crash, a host that does not
+  answer), it reports "everything changed". The backup is then larger, never wrong.
+- A tracked disk switches to a new change log just before the array's snapshot, which
+  pauses it for a moment on its own host. If that is interrupted, the host resumes
+  the disk after 10 seconds.
+
+Logs are in `/var/log/SMlog`, marked `SMAPIv3`.
+
+## Lab
+
+Three PCs: two XCP-ng 8.3 hosts in a pool, and one with a recent Linux (AlmaLinux
+9 or Debian 12) that plays the array. No Fibre Channel is needed: the driver
+treats iSCSI the same way, and `sim/msasim.py` answers the same management
+commands as the MSA.
+
+1. On each XCP-ng host, find its IQN in `/etc/iscsi/initiatorname.iscsi`.
+2. On the third PC, with an empty disk (**it will be erased**):
+
+       modprobe -a target_core_iblock iscsi_target_mod dm_thin_pool
+       python3 sim/msasim.py --data /dev/sdX --state /var/lib/msasim \
+         --portal <its IP> --initiator host1=<IQN 1> --initiator host2=<IQN 2>
+
+   It prints `cert_sha256=...`. User and password are both `sim`, the pool is `A`.
+3. On each XCP-ng host:
+
+       iscsiadm -m discovery -t sendtargets -p <its IP>
+       iscsiadm -m node -p <its IP> --op update -n node.startup -v automatic
+       iscsiadm -m node -p <its IP> --login
+
+4. Install the driver and create the SR as above, plus `device-config:min_free_gib=1`
+   if the disk is smaller than about 400 GiB (only the simulator allows that).
+
+Then check, in this order: start a VM; live-migrate it; snapshot it under load;
+revert; replicate it with Xen Orchestra twice and see that the second run is
+incremental; pull the power of the host running it and start it on the other;
+restart the pool master's toolstack during snapshots; fill the pool past
+`min_free_gib`; enable multipathing and repeat.
+
+What the simulator cannot show, and the real array must: how fast snapshots are,
+Fibre Channel path loss, and controller failover.
+
+## Tests
+
+    XAPI_STORAGE_LIB=<python3-xapi-storage's site-packages> tests/run.sh
+
+Needs root on a Linux machine with dm-thin and LIO's `tcm_loop`. It creates its own
+block devices and removes them again. `tests/clean.sh` cleans up after a crash.

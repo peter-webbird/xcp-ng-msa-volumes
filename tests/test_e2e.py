@@ -1,0 +1,515 @@
+"""Drives the installed plugin the way xapi does, on simulated hardware."""
+import os
+import subprocess
+import threading
+import time
+import unittest
+
+from lab import Lab, PluginError
+
+
+class Case(unittest.TestCase):
+    number = 0
+
+    @classmethod
+    def setUpClass(cls):
+        cls.lab = Lab(cls.number)
+        cls.addClassCleanup(cls.lab.close)
+        cls.lab.setup_sr()
+
+    def refused(self, text, call, *args, **kwargs):
+        with self.assertRaises(PluginError) as caught:
+            call(*args, **kwargs)
+        self.assertIn(text, str(caught.exception))
+
+
+class Lifecycle(Case):
+    number = 1
+
+    def test_whole_life(self):
+        lab = self.lab
+        meta_only = set(lab.array_state())
+        self.assertEqual(len(meta_only), 1)
+        disk = lab.create()
+        a = lab.plug("a", disk)
+        for n in range(8):
+            a.write(n, 1)
+        snap = lab.vol("snapshot", disk)["key"]
+        for n in range(4):
+            a.write(n, 2)
+
+        # live migration: attached on both hosts, active on one at a time
+        uri = "msa://%s/%s" % (lab.sr, disk)
+        lab.call("b", "Datapath.attach", uri=uri, domain="2")
+        lab.call("a", "Datapath.deactivate", uri=uri, domain="1")
+        lab.call("b", "Datapath.activate", uri=uri, domain="2")
+        lab.call("a", "Datapath.detach", uri=uri, domain="1")
+        b = lab.guest("b", disk)
+        self.assertEqual([b.read(n) for n in range(8)], [2] * 4 + [1] * 4)
+        lab.unplug("b", disk, "2")
+
+        self.assertEqual(lab.contents(snap, 8), [1] * 8)
+        clone = lab.vol("clone", snap)["key"]
+        c = lab.plug("a", clone)
+        c.write(0, 3)
+        lab.unplug("a", clone)
+        self.assertEqual(lab.contents(clone, 2), [3, 1])
+        self.assertEqual(lab.contents(snap, 2), [1, 1])
+        self.refused("cannot resize a clone", lab.vol, "resize", clone,
+                     new_size=128 << 20)
+
+        listed = {v["key"]: v for v in lab.call("a", "SR.ls", sr=lab.sr)}
+        self.assertEqual(set(listed), {disk, snap, clone})
+        self.assertFalse(listed[snap]["read_write"])
+        self.assertTrue(listed[clone]["read_write"])
+        self.assertLess(listed[disk]["physical_utilisation"], 32 << 20)
+        for name, v in lab.array_state().items():
+            self.assertEqual(v["priority"], "never-delete", name)
+            self.assertTrue(name.endswith("-meta") or not v["maps"], name)
+
+        # The array refuses to delete parents, so the driver has to wait.
+        lab.vol("destroy", disk)
+        lab.vol("destroy", disk)
+        lab.vol("destroy", snap)
+        self.assertEqual([v["key"] for v in lab.call("a", "SR.ls", sr=lab.sr)], [clone])
+        self.assertEqual(len(lab.array_state()), 4)
+        self.assertEqual(lab.contents(clone, 2), [3, 1])
+        lab.vol("destroy", clone)
+        self.assertEqual(set(lab.array_state()), meta_only)
+
+    def test_metadata_fields_from_either_host(self):
+        lab = self.lab
+        disk = lab.create(5)  # rounded up to the array's 4 MiB
+        lab.vol("set", disk, "b", k="vdi-type", v="user")
+        lab.vol("set", disk, k="x", v="y")
+        lab.vol("unset", disk, "b", k="x")
+        lab.vol("set_name", disk, new_name="caf\u00e9")
+        stat = lab.vol("stat", disk, "b")
+        self.assertEqual((stat["name"], stat["keys"], stat["virtual_size"]),
+                         ("caf\u00e9", {"vdi-type": "user"}, 8 << 20))
+        lab.vol("resize", disk, new_size=100 << 20)
+        self.assertEqual(lab.vol("stat", disk)["virtual_size"], 100 << 20)
+        self.assertEqual(lab.contents(disk, 1600)[-1], 0)
+        self.refused("cannot shrink", lab.vol, "resize", disk, new_size=4 << 20)
+        lab.call("b", "SR.set_name", sr=lab.sr, new_name="renamed")
+        self.assertEqual(lab.call("a", "SR.stat", sr=lab.sr)["name"], "renamed")
+        lab.vol("destroy", disk)
+        self.refused("Volume_does_not_exist", lab.vol, "stat", disk)
+
+    def test_sr_guards(self):
+        lab = self.lab
+        disk = lab.create()
+        self.refused("still has 1 disks", lab.call, "a", "SR.destroy", sr=lab.sr)
+        lab.plug("b", disk)
+        self.refused("still attached", lab.call, "b", "SR.detach", sr=lab.sr)
+        lab.unplug("b", disk)
+        lab.vol("destroy", disk)
+        self.assertTrue(lab.call("a", "SR.probe", configuration=lab.conf)[0]["complete"])
+        self.refused("cert_sha256=" + lab.pin, lab.call, "a", "SR.probe",
+                     configuration=dict(lab.conf, cert_sha256="00"))
+        self.refused("already has volumes", lab.call, "a", "SR.create", uuid=lab.sr,
+                     name="", description="", configuration=lab.conf)
+        full = dict(lab.conf, min_free_gib="9")
+        lab.call("a", "SR.attach", configuration=full)
+        self.refused("below min_free_gib", lab.create)
+        lab.call("a", "SR.attach", configuration=lab.conf)
+
+    def test_hand_made_mappings_are_left_alone(self):
+        """As on a real array: other volumes, mapped to the whole host group."""
+        lab = self.lab
+        lab.api("create/volume/pool/A/size/8192/OtherLun")
+        lab.api("map/volume/access/rw/lun/3/initiator/All%20Hosts.*.*/OtherLun")
+        disk = lab.create()
+        lab.plug("a", disk).write(0, 1)
+        lab.unplug("a", disk)
+        lab.vol("destroy", disk)
+        lab.call("b", "SR.attach", configuration=lab.conf)
+        self.assertEqual(lab.array_state()["OtherLun"]["maps"], {"All Hosts.*.*": 3})
+        lab.api("unmap/volume/OtherLun")
+        lab.api("delete/volumes/OtherLun")
+
+    def test_zz_sr_goes_away_completely(self):
+        lab = self.lab
+        for h in "bab":
+            lab.call(h, "SR.detach", sr=lab.sr)
+        self.assertFalse(any(v["maps"] for v in lab.array_state().values()))
+        lab.call("a", "SR.attach", configuration=lab.conf)
+        lab.call("a", "SR.destroy", sr=lab.sr)
+        self.assertEqual(lab.array_state(), {})
+
+
+class ChangedBlocks(Case):
+    number = 2
+
+    def disk(self):
+        disk = self.lab.create()
+        self.lab.vol("enable_cbt", disk)
+        self.assertTrue(self.lab.vol("stat", disk)["cbt_enabled"])
+        return disk
+
+    def test_exact_while_running_and_after_moving(self):
+        lab = self.lab
+        before = lab.array_state()
+        disk = self.disk()
+        guest = lab.plug("b", disk)  # the master is the other host
+        guest.write(1, 1)
+        s1 = lab.vol("snapshot", disk)["key"]
+        guest.write(2, 1)
+        guest.write(1023, 1)
+        self.assertEqual(lab.changed(s1, disk), {2, 1023})
+        s2 = lab.vol("snapshot", disk, "b")["key"]
+        self.assertEqual(lab.changed(s1, s2, host="b"), {2, 1023})
+        guest.write(3, 1)
+        self.assertEqual(lab.changed(s2, disk), {3})
+        lab.unplug("b", disk)
+        guest = lab.plug("a", disk)
+        guest.write(4, 1)
+        self.assertEqual(lab.changed(s2, disk), {3, 4})
+        lab.unplug("a", disk)
+        self.assertEqual(lab.changed(s1, disk), {2, 3, 4, 1023})
+        s3 = lab.vol("snapshot", disk)["key"]
+        self.assertEqual(lab.changed(s2, s3), {3, 4})
+        self.assertEqual(lab.changed(s3, disk), set())
+
+        # What backup tools do once they have read a snapshot.
+        lab.vol("data_destroy", s2)
+        self.assertEqual(lab.changed(s2, s3), {3, 4})
+        self.assertEqual(lab.vol("stat", s2)["key"], s2)
+        self.refused("data was destroyed", lab.vol, "clone", s2)
+        # A missing middle snapshot must not lose its changes.
+        lab.vol("destroy", s2)
+        self.assertEqual(lab.changed(s1, s3), {2, 3, 4, 1023})
+        lab.vol("destroy", s1)
+        self.refused("no change history", lab.changed, s1, s3)
+        lab.vol("disable_cbt", disk)
+        self.refused("no change history", lab.changed, s3, disk)
+        lab.vol("destroy", disk)
+        lab.vol("destroy", s3)
+        self.assertEqual(set(lab.array_state()), set(before))
+
+    def test_halted_replica_reports_no_change(self):
+        """Otherwise Xen Orchestra starts a new full copy every time."""
+        lab = self.lab
+        disk = self.disk()
+        lab.plug("a", disk).write(7, 7)
+        lab.unplug("a", disk)
+        snap = lab.vol("snapshot", disk)["key"]
+        self.assertEqual(lab.changed(snap, disk), set())
+        lab.plug("a", disk)
+        self.assertEqual(lab.changed(snap, disk), set())
+        lab.unplug("a", disk)
+        self.assertEqual(lab.changed(snap, disk), set())
+
+    def test_enable_disable_on_a_running_disk(self):
+        lab = self.lab
+        disk = lab.create()
+        guest = lab.plug("b", disk)
+        guest.write(0, 1)
+        lab.vol("enable_cbt", disk)
+        snap = lab.vol("snapshot", disk)["key"]
+        guest.write(5, 1)
+        self.assertEqual(lab.changed(snap, disk), {5})
+        lab.vol("disable_cbt", disk)
+        guest.write(6, 1)
+        lab.vol("enable_cbt", disk)
+        self.refused("no change history", lab.changed, snap, disk)
+        lab.unplug("b", disk)
+        self.assertEqual(lab.contents(disk, 8), [1, 0, 0, 0, 0, 1, 1, 0])
+
+    def test_writes_racing_with_snapshots_are_never_missed(self):
+        lab = self.lab
+        disk = self.disk()
+        guest = lab.plug("b", disk)
+        stop, written = threading.Event(), []
+
+        def hammer():
+            n = 0
+            while not stop.is_set():
+                n += 1
+                guest.write(n * 37 % 256, n % 251 + 1)
+            written.append(n)
+        t = threading.Thread(target=hammer)
+        t.start()
+        try:
+            snaps = [lab.vol("snapshot", disk)["key"] for _ in range(4)]
+        finally:
+            stop.set()
+            t.join()
+        self.assertGreater(written[0], 100)
+        lab.unplug("b", disk)
+        points = snaps + [disk]
+        data = [lab.contents(p, 256) for p in points]
+        for i in range(len(points) - 1):
+            differ = {n for n in range(256) if data[i][n] != data[i + 1][n]}
+            self.assertLessEqual(differ, lab.changed(points[i], points[i + 1]))
+
+
+class Races(Case):
+    number = 4
+
+    def tracked(self):
+        disk = self.lab.create()
+        self.lab.vol("enable_cbt", disk)
+        return disk, self.lab.vol("snapshot", disk)["key"]
+
+    def held(self, call, action):
+        """Runs action while call, in another thread, is held by a "slow-" hook."""
+        lab, done = self.lab, []
+        t = threading.Thread(target=lambda: done.append(call()))
+        t.start()
+        while not os.path.exists(lab.dir + "/slow"):
+            time.sleep(0.05)
+        try:
+            action()
+        finally:
+            os.unlink(lab.dir + "/slow")
+            t.join()
+        return done[0]
+
+    def test_guest_keeps_writing_while_the_array_is_slow(self):
+        lab = self.lab
+        disk, s0 = self.tracked()
+        guest = lab.plug("b", disk)
+        guest.write(1, 1)
+        took = []
+
+        def write():
+            started = time.time()
+            guest.write(5, 5)
+            took.append(time.time() - started)
+        s1 = self.held(lambda: lab.vol("snapshot", disk, crash="slow-snapshot"),
+                       write)["key"]
+        self.assertLess(took[0], 0.5)
+        self.assertEqual(lab.changed(s1, disk), {5})
+        self.assertEqual(lab.changed(s0, s1), {1, 5})  # 5 is one too many: fine
+        guest.write(6, 6)
+        s2 = lab.vol("snapshot", disk)["key"]
+        self.assertEqual(lab.changed(s1, s2), {5, 6})
+        self.assertEqual(lab.changed(s2, disk), set())
+        lab.unplug("b", disk)
+        self.assertEqual(lab.contents(s1, 6), [0, 1, 0, 0, 0, 0])
+
+    def test_disk_opened_while_an_unreachable_host_is_skipped(self):
+        """The host has read which log to use, but not marked it yet. The master
+        gets no answer from it, and sees that nobody uses the old log."""
+        lab = self.lab
+        disk, s0 = self.tracked()
+        uri, snaps = "msa://%s/%s" % (lab.sr, disk), []
+        lab.call("b", "Datapath.attach", uri=uri, domain="1")
+
+        def snapshot():
+            lab.hosts["b"]["down"] = True
+            lab.save_hosts()
+            try:
+                snaps.append(lab.vol("snapshot", disk)["key"])
+            finally:
+                del lab.hosts["b"]["down"]
+                lab.save_hosts()
+        self.held(lambda: lab.call("b", "Datapath.activate", uri=uri, domain="1",
+                                   crash="slow-load"), snapshot)
+        lab.guest("b", disk).write(5, 5)
+        self.assertEqual(lab.changed(snaps[0], disk), {5})
+        lab.unplug("b", disk)
+
+    def test_host_killed_while_its_guest_is_paused(self):
+        lab = self.lab
+        disk, s0 = self.tracked()
+        guest = lab.plug("b", disk)
+        guest.write(1, 1)
+        s1 = lab.vol("snapshot", disk, crash="host-tap_unpause")["key"]
+        self.assertTrue(lab.disk_state("b", disk)["paused"])
+        started = time.time()
+        guest.write(2, 2)  # blocks until the watchdog resumes the disk
+        self.assertLess(time.time() - started, 30)
+        self.assertIn(2, lab.changed(s1, disk))
+        s2 = lab.vol("snapshot", disk)["key"]
+        guest.write(3, 3)
+        self.assertEqual(lab.changed(s2, disk), {3})
+        lab.unplug("b", disk)
+
+    def test_master_dies_before_the_log_switch(self):
+        lab = self.lab
+        disk = lab.create()  # its first snapshot is when nothing else needs the log
+        lab.vol("enable_cbt", disk)
+        guest = lab.plug("b", disk)
+        self.assertRaises(PluginError, lab.vol, "snapshot", disk, crash="ask-switch")
+        # No other disk may be given the log that is still open.
+        self.assertIn(lab.disk_state("b", disk)["log"]["off"],
+                      [g["off"] for g in lab.document()["leaked"]])
+        guest.write(1, 1)
+        snap = lab.vol("snapshot", disk)["key"]
+        guest.write(2, 2)
+        self.assertEqual(lab.changed(snap, disk), {2})
+        lab.unplug("b", disk)
+
+    def test_interrupted_delete_does_not_leave_an_untracked_disk(self):
+        lab = self.lab
+        disk, s0 = self.tracked()
+        self.assertRaises(PluginError, lab.vol, "destroy", disk, crash="ask-switch")
+        self.assertNotIn(disk, {v["key"] for v in lab.call("a", "SR.ls", sr=lab.sr)})
+        lab.vol("destroy", disk)
+        lab.vol("destroy", s0)
+        self.assertNotIn(disk, lab.document()["vdis"])
+
+    def test_interrupted_resize_can_be_retried(self):
+        lab = self.lab
+        disk, s0 = self.tracked()
+        lab.plug("a", disk).write(1, 1)
+        lab.unplug("a", disk)
+        s1 = lab.vol("snapshot", disk)["key"]
+        self.assertRaises(PluginError, lab.vol, "resize", disk, crash="new_log",
+                          new_size=128 << 20)
+        self.assertEqual(lab.changed(s0, s1), {1})  # history not overwritten
+        self.assertRaises(PluginError, lab.vol, "resize", disk, crash="expand",
+                          new_size=128 << 20)
+        self.assertEqual(lab.vol("stat", disk)["virtual_size"], 64 << 20)
+        s1 = lab.vol("snapshot", disk)["key"]
+        self.assertEqual(lab.vol("stat", disk)["virtual_size"], 128 << 20)
+        self.assertEqual(lab.changed(s1, disk, size=128 << 20), set())
+        lab.plug("a", disk)  # the log must cover what the array already made
+        self.assertEqual(lab.disk_state("a", disk)["log"]["size"], 128 << 20)
+        lab.unplug("a", disk)
+        lab.vol("resize", disk, new_size=128 << 20)
+        s2 = lab.vol("snapshot", disk)["key"]
+        guest = lab.plug("a", disk)
+        guest.write(2047, 1)
+        self.assertEqual(lab.changed(s2, disk, size=128 << 20), {2047})
+        lab.unplug("a", disk)
+
+
+class Failures(Case):
+    number = 3
+    EVERYTHING = set(range(1024))
+
+    def test_dead_tapdisk_means_everything_changed(self):
+        lab = self.lab
+        disk = lab.create()
+        lab.vol("enable_cbt", disk)
+        snap = lab.vol("snapshot", disk)["key"]
+        guest = lab.plug("a", disk)
+        guest.write(1, 1)
+        os.kill(guest.pid, 9)
+        time.sleep(0.2)
+        after = lab.vol("snapshot", disk)["key"]  # e.g. by a backup job
+        lab.unplug("a", disk)
+        self.assertEqual(lab.changed(snap, after), self.EVERYTHING)
+        self.assertEqual(lab.changed(snap, disk), self.EVERYTHING)
+        left = subprocess.check_output(["dmsetup", "ls"], universal_newlines=True)
+        self.assertNotIn(disk, left)
+        # ...and stays so until the next snapshot, even after a clean run.
+        lab.plug("b", disk)
+        lab.unplug("b", disk)
+        self.assertEqual(lab.changed(snap, disk), self.EVERYTHING)
+        snap2 = lab.vol("snapshot", disk)["key"]
+        self.assertEqual(lab.changed(snap2, disk), set())
+
+    def test_unreachable_host_is_never_assumed_idle(self):
+        lab = self.lab
+        disk = lab.create()
+        lab.vol("enable_cbt", disk)
+        snap = lab.vol("snapshot", disk)["key"]
+        guest = lab.plug("b", disk)
+        lab.hosts["b"]["down"] = True
+        lab.save_hosts()
+        try:
+            guest.write(1, 1)
+            snap2 = lab.vol("snapshot", disk)["key"]
+            guest.write(2, 1)
+            self.assertEqual(lab.changed(snap2, disk), self.EVERYTHING)
+        finally:
+            del lab.hosts["b"]["down"]
+            lab.save_hosts()
+        # The old log is still being written to, so nobody else may get it.
+        other = lab.create()
+        lab.vol("enable_cbt", other)
+        o = lab.plug("a", other)
+        osnap = lab.vol("snapshot", other)["key"]
+        guest.write(9, 1)
+        o.write(3, 1)
+        self.assertEqual(lab.changed(osnap, other), {3})
+        lab.unplug("a", other)
+        lab.unplug("b", disk)
+        self.assertEqual(lab.changed(snap2, disk), self.EVERYTHING)
+        self.assertIn(1, lab.changed(snap, snap2))
+        self.assertEqual(lab.changed(osnap, other), {3})
+
+    def test_master_crash_during_create_and_snapshot(self):
+        lab = self.lab
+        before = set(lab.array_state())
+        self.assertRaises(Exception, lab.vol, "create", crash="create", name="x",
+                          description="", size=4 << 20, sharable=False)
+        self.assertEqual(len(lab.array_state()), len(before) + 1)
+
+        disk = lab.create()
+        lab.vol("enable_cbt", disk)
+        guest = lab.plug("b", disk)
+        guest.write(1, 1)
+        s0 = lab.vol("snapshot", disk)["key"]
+        self.assertRaises(Exception, lab.vol, "snapshot", disk, crash="snapshot")
+        started = time.time()
+        guest.write(2, 2)
+        self.assertLess(time.time() - started, 1)
+        self.assertEqual(lab.changed(s0, disk), {2})
+        self.assertEqual(guest.read(1), 1)
+
+        listed = {v["key"] for v in lab.call("a", "SR.ls", sr=lab.sr)}
+        self.assertIn(disk, listed)
+        lab.call("a", "SR.attach", configuration=lab.conf)
+        names = set(lab.array_state()) - before
+        self.assertEqual(len(names), 2, "leftovers were not removed")
+        lab.unplug("b", disk)
+
+    def test_refused_snapshot_loses_no_changes(self):
+        lab = self.lab
+        disk = lab.create()
+        lab.vol("enable_cbt", disk)
+        guest = lab.plug("b", disk)
+        s0 = lab.vol("snapshot", disk)["key"]
+        volumes = set(lab.array_state())
+        guest.write(1, 1)
+        self.refused("refused for this test", lab.vol, "snapshot", disk,
+                     crash="no-snapshot")
+        guest.write(2, 2)
+        self.assertEqual(set(lab.array_state()), volumes)
+        self.assertEqual(lab.changed(s0, disk), {1, 2})
+        s1 = lab.vol("snapshot", disk)["key"]
+        self.assertEqual(lab.changed(s0, s1), {1, 2})
+        self.assertEqual(lab.changed(s1, disk), set())
+        lab.unplug("b", disk)
+        lab.vol("destroy", s0)
+        self.assertEqual(lab.changed(s1, disk), set())
+
+    def test_host_reboot_drops_old_mappings_only_there(self):
+        lab = self.lab
+        disk, other = lab.create(), lab.create()
+        lab.plug("b", disk)
+        lab.plug("a", other)
+        # A reboot empties /var/run and kills the tapdisk.
+        os.kill(lab.disk_state("b", disk)["pid"], 9)
+        os.unlink("%s/b/run/%s/%s.json" % (lab.dir, lab.sr, disk))
+        lab.call("b", "SR.attach", configuration=lab.conf)
+        maps = {n: v["maps"] for n, v in lab.array_state().items()}
+        mapped = [n for n, m in maps.items() if m and not n.endswith("-meta")]
+        self.assertEqual(len(mapped), 1)
+        self.assertEqual(set(maps[mapped[0]]), set(lab.initiators[:2]))
+        self.assertEqual(lab.guest("a", other).read(0), 0)
+        lab.unplug("a", other)
+
+    def test_wrong_wwn_is_never_deleted(self):
+        lab = self.lab
+        before = set(lab.array_state())
+        disk = lab.create()
+        name = (set(lab.array_state()) - before).pop()
+        # Someone replaced the volume by another with the same name.
+        lab.api("delete/volumes/" + name)
+        lab.api("create/volume/pool/A/size/8192/" + name)
+        for change, args in (("snapshot", {}), ("clone", {}),
+                             ("resize", {"new_size": 128 << 20})):
+            self.refused("not the volume this SR created", lab.vol, change, disk,
+                         **args)
+        lab.vol("destroy", disk)
+        self.assertIn(name, lab.array_state())
+
+
+if __name__ == "__main__":
+    unittest.main()
