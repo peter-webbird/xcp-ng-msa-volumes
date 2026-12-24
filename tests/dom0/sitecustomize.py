@@ -7,7 +7,7 @@ import time
 import types
 
 if "MSAVOL_HOST" in os.environ:
-    from msavol import array, disk, host, meta, pool
+    from msavol import array, disk, host, meta, move, pool
 
     NAME = os.environ["MSAVOL_HOST"]
     LAB = os.environ["MSAVOL_LAB"]
@@ -20,6 +20,7 @@ if "MSAVOL_HOST" in os.environ:
     pool.is_master = lambda: HOSTS[NAME]["master"]
     disk.RESUME_AFTER = 3
     array.COPY_POLL = 0.1
+    move.BRIEF, move.TIMEOUT = 1 << 20, 5
     # tcm_loop adds and removes devices by itself when the array maps a volume,
     # rejects LUN scans, and loses count if the host deletes a device.
     host._scan = lambda lun: None

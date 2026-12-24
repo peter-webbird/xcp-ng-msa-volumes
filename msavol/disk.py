@@ -4,7 +4,6 @@ State lives in /var/run/msavol/<sr>/<vdi>.json, so it survives a toolstack
 restart and disappears with a reboot, just like the devices it describes.
 """
 import contextlib
-import json
 import logging
 import os
 import subprocess
@@ -14,6 +13,7 @@ import time
 from msavol import host, pool
 from msavol.array import ArrayError
 from msavol.meta import Meta
+from msavol.move import Move, receiver
 
 log = logging.getLogger("msavol")
 
@@ -24,31 +24,22 @@ def sr_dir(sr):
     return "%s/%s" % (host.RUN, sr)
 
 
-def save_json(path, data):
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-    fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump(data, f)
-    os.replace(path + ".tmp", path)
-
-
-def load_json(path):
-    try:
-        with open(path) as f:
-            return json.load(f)
-    except FileNotFoundError:
-        return None
-
-
 class Disk:
     def __init__(self, store, vdi):
         self.store = store
         self.meta = store.meta
         self.vdi = vdi
         self.path = "%s/%s.json" % (sr_dir(store.sr), vdi)
+        self.move = Move(store.sr, vdi)
 
     def _record(self):
         return self.store.record(self.meta.load(), self.vdi)
+
+    def state(self):
+        st = host.load_json(self.path)
+        if st is None:
+            raise host.HostError("%s is not attached" % self.vdi)
+        return st
 
     def _live_log(self):
         rec = self.meta.load()["vdis"].get(self.vdi)
@@ -73,7 +64,7 @@ class Disk:
 
     def attach(self, domain):
         with host.lock(self.vdi):
-            st = load_json(self.path)
+            st = host.load_json(self.path)
             if st is None:
                 rec = self._record()
                 if rec["copy"]:
@@ -82,6 +73,8 @@ class Disk:
                     rec = self._record()
                 if rec["nodata"]:
                     raise host.HostError("this snapshot's data was destroyed")
+                if rec["incoming"]:  # xapi goes on even if Volume.compose failed
+                    raise host.HostError("this disk was not moved here completely")
                 array = self.store.array
                 device = host.connect(array, rec["vol"], rec["wwn"])
                 try:
@@ -91,12 +84,13 @@ class Disk:
                     raise
                 st = {"vol": rec["vol"], "wwn": rec["wwn"], "device": device,
                       "pid": pid, "minor": minor, "domains": [], "active": [],
-                      "log": None, "paused": False}
+                      "log": None, "paused": False, "move_log": None}
             if domain not in st["domains"]:
                 st["domains"].append(domain)
-            save_json(self.path, st)
+            host.save_json(self.path, st)
         tapdev = host.TAPDEV + str(st["minor"])
-        nbd = "/run/blktap-control/nbd%d.%d" % (st["pid"], st["minor"])
+        nbd = receiver(self.store.sr, domain) or \
+            "/run/blktap-control/nbd%d.%d" % (st["pid"], st["minor"])
         return [
             ["XenDisk", {"backend_type": "vbd3", "params": tapdev, "extra": {}}],
             ["BlockDevice", {"path": tapdev}],
@@ -105,9 +99,7 @@ class Disk:
 
     def activate(self, domain):
         with host.lock(self.vdi):
-            st = load_json(self.path)
-            if st is None:
-                raise host.HostError("%s is not attached" % self.vdi)
+            st = self.state()
             if not st["active"]:
                 rec = self._record()
                 item = rec["log"] if rec["rw"] else None
@@ -131,17 +123,21 @@ class Disk:
                 st["log"] = item
             if domain not in st["active"]:
                 st["active"].append(domain)
-            save_json(self.path, st)
+            host.save_json(self.path, st)
 
     def deactivate(self, domain):
+        st = host.load_json(self.path)
+        # Before taking the disk's lock, as the process that moves it needs that.
+        moving = st and st["active"] == [domain] and self.move.closing()
         with host.lock(self.vdi):
-            st = load_json(self.path)
+            st = host.load_json(self.path)
             if st:
-                self._deactivate(st, domain)
+                self._deactivate(st, domain, moving)
 
-    def _deactivate(self, st, domain):
+    def _deactivate(self, st, domain, moving=False):
         if domain not in st["active"]:
             return
+        moved = True
         if len(st["active"]) == 1:
             if st["paused"]:
                 with contextlib.suppress(host.HostError):  # it may have died
@@ -151,19 +147,29 @@ class Disk:
             if item:
                 self._close_log(item, closed)
                 st["log"] = None
+            if moving:
+                moved = self.move.finish()
+            st["move_log"] = None
         st["active"].remove(domain)
-        save_json(self.path, st)
+        host.save_json(self.path, st)
+        if not moved:
+            raise host.HostError("%s could not be moved: the other SR lacks the last "
+                                 "changes" % self.vdi)
 
     def detach(self, domain):
         with host.lock(self.vdi):
-            st = load_json(self.path)
+            st = host.load_json(self.path)
             if st is None:
                 return
             self._deactivate(st, domain)
             if domain in st["domains"]:
                 st["domains"].remove(domain)
-                save_json(self.path, st)
-            if st["domains"]:
+                host.save_json(self.path, st)
+            left = st["domains"]
+        self._forget_move(bool(left))
+        with host.lock(self.vdi):
+            st = host.load_json(self.path)
+            if st is None or st["domains"]:
                 return
             host.tap_free(st["pid"], st["minor"])
             os.unlink(self.path)
@@ -174,40 +180,90 @@ class Disk:
                 # a reboot removes it, and so does deleting the disk.
                 log.warning("left %s mapped: %s", st["vol"], e)
 
+    # -- moving to and from other SRs, see move.py ---------------------------
+
+    def log_move(self, path):
+        """Tapdisk now logs changes there."""
+        with host.lock(self.vdi):
+            st = self.state()
+            if not st["active"] or st["log"]:
+                raise host.HostError("the disk is not open, or its changes are tracked")
+            self._reopen(st, path, move_log=path)
+
+    def end_move(self):
+        with host.lock(self.vdi):
+            st = host.load_json(self.path)
+            if st and st["move_log"]:
+                self._reopen(st, None, move_log=None)
+                self._switch(st)  # change tracking may have been enabled meanwhile
+
+    def _forget_move(self, in_use):
+        """When the disk is detached. If it is still in use after that, xapi gives up
+        moving it to another SR, as it attaches the disk once more for that."""
+        st = self.move.load()
+        if not st or in_use and st["kind"] == "receive":
+            return
+        if st["kind"] == "receive":
+            base, complete = self.move.received()
+            if base:
+                if complete:
+                    pool.on_master("Volumes", "received", self.store.sr,
+                                   [self.vdi, base])
+                Disk(self.store, base).detach("move-" + self.vdi)
+        else:
+            self.move.stop()
+            self.end_move()
+        self.move.forget()
+
+    def import_activate(self):
+        """Volume.compose will be called for this disk. Until then it is incomplete."""
+        self.state()
+        pool.on_master("Volumes", "receive", self.store.sr, [self.vdi])
+        return self.move.listen()
+
     # -- called by the pool master through the XAPI plugin -------------------
 
     def switch(self):
         """Moves a running disk to the log the metadata names. Every write is in
         one log or the other. Returns True if the disk is in use here."""
         with host.lock(self.vdi):
-            st = load_json(self.path)
+            st = host.load_json(self.path)
             if not st or not st["active"]:
                 return False
             self._switch(st)
             return True
 
     def _switch(self, st):
+        if not os.path.exists("/proc/%d" % st["pid"]):
+            raise host.HostError("tapdisk %d has died" % st["pid"])
+        if st["move_log"]:
+            if not st["paused"]:
+                raise host.HostError("%s is being moved" % self.vdi)
+            self._reopen(st, st["move_log"])
+            return
         old, live = st["log"], self._live_log()
         if live == old and not st["paused"]:
             return
-        if not os.path.exists("/proc/%d" % st["pid"]):
-            raise host.HostError("tapdisk %d has died" % st["pid"])
         if live and live != old:  # first, as a failure here must not stop the guest
             self.meta.claim(live)
             self._map_log(live)
+        self._reopen(st, self._log_path(live), log=live)
+        if old and live != old:
+            self._close_log(old)
+
+    def _reopen(self, st, log_path, **changes):
+        """Makes tapdisk use another log. The guest is paused for a moment."""
         if not st["paused"]:
             st["paused"] = True
-            save_json(self.path, st)
+            host.save_json(self.path, st)
             subprocess.Popen(
                 [sys.executable, "-m", "msavol.disk", self.store.sr, self.vdi],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
         host.tap_pause(st["pid"], st["minor"])  # harmless if it already is
-        host.tap_unpause(st["pid"], st["minor"], self._log_path(live))
-        st["log"], st["paused"] = live, False
-        save_json(self.path, st)
-        if old and live != old:
-            self._close_log(old)
+        host.tap_unpause(st["pid"], st["minor"], log_path)
+        st.update(changes, paused=False)
+        host.save_json(self.path, st)
 
     def attached(self):
         """Waits for an attach that is under way."""
@@ -217,7 +273,7 @@ class Disk:
     def flush_log(self, item):
         """True if this host has the log open and it is now current on disk."""
         with host.lock(self.vdi):
-            st = load_json(self.path)
+            st = host.load_json(self.path)
             if not st or st["log"] != item:
                 return False
             host.dm_flush(self._log_name(item))
@@ -229,7 +285,7 @@ def _watchdog(sr, vdi):
     from msavol.volumes import Store
     time.sleep(RESUME_AFTER)
     while True:
-        st = load_json("%s/%s.json" % (sr_dir(sr), vdi))
+        st = host.load_json("%s/%s.json" % (sr_dir(sr), vdi))
         if not st or not st["paused"]:
             return
         log.warning("%s: nobody resumed this disk, doing it now", vdi)

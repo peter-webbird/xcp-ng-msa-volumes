@@ -133,7 +133,7 @@ def main():
     elif command == "detach":
         os.kill(pid, 9)
         os.unlink(SOCK % pid)
-    elif command not in ("attach", "free"):
+    elif command not in ("attach", "free", "stats"):
         sys.exit("unknown command " + command)
 
 

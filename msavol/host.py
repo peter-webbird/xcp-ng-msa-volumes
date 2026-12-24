@@ -2,6 +2,7 @@
 import contextlib
 import fcntl
 import glob
+import json
 import logging
 import os
 import random
@@ -21,14 +22,21 @@ class HostError(Exception):
     pass
 
 
-def run(*cmd):
-    p = subprocess.run([str(c) for c in cmd], stdin=subprocess.DEVNULL,
-                       stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                       universal_newlines=True)
+def run(*cmd, meanwhile=None):
+    """meanwhile is called every 0.1 s until the command is done."""
+    p = subprocess.Popen([str(c) for c in cmd], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         universal_newlines=True)
+    while True:
+        try:
+            out, err = p.communicate(timeout=0.1 if meanwhile else None)
+            break
+        except subprocess.TimeoutExpired:
+            meanwhile()
     log.debug("%s -> %d", " ".join(str(c) for c in cmd), p.returncode)
     if p.returncode:
-        raise HostError("%s: %s" % (cmd[0], (p.stderr or p.stdout).strip()))
-    return p.stdout.strip()
+        raise HostError("%s: %s" % (cmd[0], (err or out).strip()))
+    return out.strip()
 
 
 def retry(fn, times=5, delay=1):
@@ -46,7 +54,33 @@ def lock(name):
     os.makedirs(RUN + "/locks", mode=0o700, exist_ok=True)
     with open("%s/locks/%s" % (RUN, name), "w") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
-        yield
+        yield f
+
+
+def locked(name):
+    """Whether a process on this host holds that lock."""
+    with open("%s/locks/%s" % (RUN, name), "a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+
+
+def save_json(path, data):
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f)
+    os.replace(path + ".tmp", path)
+
+
+def load_json(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return None
 
 
 def _read(path):
@@ -119,7 +153,7 @@ def _multipathed():
 
 def _wait_for_disk(scsi_id, lun):
     mapper = "/dev/mapper/" + scsi_id
-    deadline = time.time() + 45
+    deadline = time.time() + 180  # a busy host can be slow to find it
     while time.time() < deadline:
         _scan(lun)
         for _ in range(10):
@@ -280,12 +314,21 @@ def tap_open(pid, minor, device, read_only, log_path):
     run(*cmd)
 
 
+def _tap_drain(command, pid, minor):
+    """Pause and close wait for the requests under way. But after the last one tapdisk
+    can fall asleep, for up to 10 minutes, with the guest waiting. Any other request
+    wakes it."""
+    wake = [TAP_CTL, "stats", "-p", str(pid), "-m", str(minor)]
+    run(TAP_CTL, command, "-p", pid, "-m", minor, meanwhile=lambda: subprocess.call(
+        wake, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+
+
 def tap_close(pid, minor):
     """False if the tapdisk had already died, so its last writes are unknown."""
     if not os.path.exists("/proc/%d" % pid):
         log.error("tapdisk %d died while a disk was open", pid)
         return False
-    run(TAP_CTL, "close", "-p", pid, "-m", minor)
+    _tap_drain("close", pid, minor)
     return True
 
 
@@ -296,7 +339,7 @@ def tap_free(pid, minor):
 
 
 def tap_pause(pid, minor):
-    run(TAP_CTL, "pause", "-p", pid, "-m", minor)
+    _tap_drain("pause", pid, minor)
 
 
 def tap_unpause(pid, minor, log_path):

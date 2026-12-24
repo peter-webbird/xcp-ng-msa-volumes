@@ -19,7 +19,7 @@ IN210P003). It has never run on a real XCP-ng host. Do the
 | Snapshot, revert, clone, snapshot of a running VM | yes, made by the array |
 | Live migration of a VM between hosts of the pool | yes |
 | Changed block tracking for Xen Orchestra backups and replication | yes |
-| Live migration of a *disk* to or from this SR | no: shut the VM down, or use replication |
+| Moving the disks of a running VM to or from another SR | yes, not with changed block tracking on |
 | Snapshot with memory | not tested |
 
 Things to know before choosing it:
@@ -46,7 +46,7 @@ Things to know before choosing it:
 - Snapshots took 0.1 to 2 seconds on an idle MSA 2060. Its management can get slow,
   with 16 seconds just to connect; the cause is not known. Snapshots then take
   longer, but running VMs do not wait for them. The driver waits up to 3 minutes for
-  a command, and 20 seconds for the first one after the login.
+  a command.
 - The driver uses the first controller in `address` that answers. One that accepts
   the login but not commands costs every operation 20 seconds before the next one is
   tried. Put the healthy one first, and restart the other's management controller.
@@ -74,7 +74,23 @@ small one, so lowering `min_free_gib` does not help. Free some space first.
 In Xen Orchestra, backup and replication jobs need *Use NBD* and changed block
 tracking (CBT) switched on. Without them every run copies the whole disk.
 
-Xen Orchestra's *warm migration* of a running VM to this SR needs one more setting, in
+## Moving disks of a running VM
+
+Written for XAPI 26.1.23, which XCP-ng 8.3 has. XAPI refuses to move a disk with changed
+block tracking, so switch that off first.
+
+- **From this SR to any other:** the VM's host copies the disk, then what the VM changed
+  meanwhile, and so on until less than 128 MiB is left. If the VM writes faster than the
+  copy goes, this does not end: cancel it. When XAPI stops the VM, the rest is copied
+  before it continues elsewhere. If that fails, the VM stops, and its disk here is
+  complete.
+- **To this SR from an older driver (LVM, NFS):** the driver receives what the VM writes
+  and what XAPI copies at the same time, straight into the new disk. A disk that did not
+  arrive completely cannot be started; delete it, the original is still there.
+- A copy may take days. The driver only gives up if the other side does not answer at all
+  for 10 minutes. Restarting the toolstack of either host does end the move.
+
+Xen Orchestra's *warm migration* is another way. It needs one more setting, in
 `config.toml` of xo-server, followed by a restart of xo-server:
 
     [xapiOptions]
@@ -130,8 +146,9 @@ commands as the MSA.
 
 Then check, in this order: start a VM; live-migrate it; snapshot it under load;
 revert; grow a disk after the revert; replicate it with Xen Orchestra twice and see
-that the second run is incremental; warm-migrate an unimportant VM to this SR; pull the power of the host running it and start it on the other;
-restart the pool master's toolstack during snapshots; fill the pool past
+that the second run is incremental; move the disk of a running, unimportant VM from
+an LVM SR to this one and back, while it writes; pull the power of the host running it
+and start it on the other; restart the pool master's toolstack during snapshots; fill the pool past
 `min_free_gib`; enable multipathing and repeat.
 
 What the simulator cannot show, and the real array must: how fast snapshots are,

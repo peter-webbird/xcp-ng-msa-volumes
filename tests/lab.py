@@ -98,7 +98,7 @@ class Lab:
                     MSAVOL_CRASH=crash, PYTHONPATH=":".join(path))
 
     def call(self, host, method, crash="", **args):
-        kind = "datapath/msa/" if method.startswith("Datapath") else \
+        kind = "datapath/msa/" if method.startswith("Data") else \
             "volume/org.xen.xapi.storage.msa-vol/"
         args["dbg"] = "test"
         p = subprocess.run([self.dir + SCRIPT + kind + method, "--json"],

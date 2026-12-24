@@ -113,9 +113,9 @@ class Array:
         digest = hashlib.sha256(
             ("%s_%s" % (self.user, self.password)).encode()).hexdigest()
         deadline = time.time() + 180
-        busy = True
+        busy, patience = True, 20
         while busy:
-            busy, errors = False, []
+            busy, slow, errors = False, False, []
             for address in self.addresses:
                 try:
                     reply = self._get(address, "login/" + digest, {"datatype": "json"})
@@ -133,9 +133,10 @@ class Array:
                     raise ArrayError("login to %s: %s" % (address, status["response"]))
                 try:  # one was seen to accept logins but never answer a command
                     self._get(address, "show/pools", {
-                        "datatype": "json", "sessionKey": status["response"]}, 20)
+                        "datatype": "json", "sessionKey": status["response"]}, patience)
                 except (OSError, ValueError, http.client.HTTPException) as e:
                     errors.append("%s: login works, commands do not: %s" % (address, e))
+                    slow = True
                     continue
                 self.session = status["response"]
                 self.address = address
@@ -143,6 +144,8 @@ class Array:
                 return
             if busy:
                 time.sleep(3)
+            elif slow and patience < 180:  # maybe all are just very slow
+                busy, patience = True, 180
         raise ArrayError("no controller reachable: " + "; ".join(errors))
 
     def _logout(self):
@@ -220,10 +223,11 @@ class Array:
             if event["event-code"] == "268" and \
                     "SN: %s)" % volume.serial in event["message"]:
                 return "done"
-        # shortcut: never seen with an entry on a real array, so this only looks for
-        # the name, which its event log cuts to 18 characters; see README, "Lab".
-        copies = json.dumps(self.call("show", "volume-copies"))
-        return "running" if name[:18] in copies else "unknown"
+        # What an entry looks like has not been seen on a real array yet, so any counts,
+        # also someone else's: better to wait longer than to give up a copy of hours.
+        copies = self.call("show", "volume-copies")
+        copies.pop("status", None)
+        return "running" if any(copies.values()) else "unknown"
 
     def known_initiators(self, ids):
         """Those of a host's initiators that the array has seen."""

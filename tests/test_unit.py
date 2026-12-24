@@ -127,10 +127,10 @@ class Copies(unittest.TestCase):
             "events": {"events": [
                 {"event-code": "268", "message": "completed (volume SN: 00c0ff64)"},
                 {"event-code": "251", "message": "started (SN: 00c0ff71)"}]},
-            "volume-copies": {"copy-volumes": [{"destination-volume": name}]}}
+            "volume-copies": {"copy-volumes": [{"progress": "1%"}], "status": [{}]}}
         a.call = lambda *w: replies[w[1]]
         self.assertEqual(a.copy_state(name, "600c"), "running")
-        replies["volume-copies"] = {}
+        replies["volume-copies"] = {"status": [{}]}
         self.assertEqual(a.copy_state(name, "600c"), "unknown")
         replies["events"]["events"][0]["message"] = "completed (volume SN: 00c0ff71)"
         self.assertEqual(a.copy_state(name, "600c"), "done")

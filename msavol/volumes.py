@@ -24,7 +24,7 @@ REQUIRED = ("address", "username", "pool", "cert_sha256")
 # About where the array's own high threshold is. Past that it refuses new volumes,
 # so a lower value only helps for what it still accepts.
 MIN_FREE_GIB = "400"
-COPY_LOST = 600  # seconds without a sign of a copy before giving it up
+COPY_LOST = 3600  # seconds in which the array lists no copy, before giving up on it
 
 
 class VolumeError(Exception):
@@ -46,7 +46,7 @@ class Store:
 
     def __init__(self, sr):
         self.sr = sr
-        self.conf = disk.load_json(disk.sr_dir(sr) + "/sr.json")
+        self.conf = host.load_json(disk.sr_dir(sr) + "/sr.json")
         if self.conf is None:
             raise api.Sr_not_attached(sr)
         self.meta = Meta(self.conf["meta_device"])
@@ -159,6 +159,7 @@ class Store:
         key = str(uuid.uuid4())
         rec = {"name": "", "description": "", "size": 0, "rw": True, "keys": {},
                "parent": None, "cbt": False, "log": None, "segs": [], "copy": None,
+               "incoming": None,
                "deleted": False, "nodata": False, "pending": True, "wwn": None,
                "vol": msa.volume_name(self.sr, key)}
         rec.update(fields)
@@ -183,6 +184,17 @@ class Store:
             self.array.expand(rec["vol"], size - actual)
             if self.array.verify(rec["vol"], rec["wwn"]).size < size:
                 raise VolumeError("the array did not expand the volume")
+
+    @staticmethod
+    def swap(doc, key, new_key):
+        """Two disks trade volumes. The second one is then deleted."""
+        rec, new = doc["vdis"][key], doc["vdis"][new_key]
+        for r in doc["vdis"].values():
+            if r["parent"] == key:  # the array's snapshots stay with the old volume
+                r["parent"] = new_key
+        for field in ("vol", "wwn", "parent", "size"):
+            rec[field], new[field] = new[field], rec[field]
+        new.update(pending=False, deleted=True)
 
     def grow_log(self, doc, key, size):
         """Continues change tracking for a larger disk. Comes before the growth or
@@ -266,6 +278,8 @@ class Volumes(api.Volume_skeleton):
         rec = store.record(doc, key)
         if rec["nodata"]:
             raise VolumeError("this snapshot's data was destroyed")
+        if rec["incoming"]:
+            raise VolumeError("this disk was not moved here completely")
         # Larger than recorded if a resize was interrupted.
         rec["size"] = max(rec["size"], store.array.verify(rec["vol"], rec["wwn"]).size)
         return rec
@@ -362,15 +376,36 @@ class Volumes(api.Volume_skeleton):
             new = doc["vdis"][copy]
             store.expand(new, new["size"])
             store.array.protect(new["vol"])
-            for r in doc["vdis"].values():
-                if r["parent"] == key:  # the array's snapshots stay with the old one
-                    r["parent"] = copy
-            for field in ("vol", "wwn", "parent", "size"):
-                rec[field], new[field] = new[field], rec[field]
-            new.update(pending=False, deleted=True)
+            store.swap(doc, key, copy)
         rec["copy"] = None
         if complete:
             store.grow_log(doc, key, rec["size"])
+        store.meta.commit(doc)
+        store.collect(doc)
+
+    # -- receiving a disk from another SR, see move.py ----------------------
+
+    @changes
+    def receive(self, store, key):
+        with editing(store.meta) as doc:
+            store.record(doc, key)["incoming"] = "started"
+
+    @changes
+    def received(self, store, key, base):
+        with editing(store.meta) as doc:
+            store.record(doc, key)["incoming"] = base
+
+    @changes
+    def compose(self, store, key, key2):
+        """Puts a disk on top of another one, which is then gone. The other one's volume
+        has the changes of both already."""
+        doc = store.meta.load()
+        rec = store.record(doc, key)
+        store.record(doc, key2)
+        if rec["incoming"] != key2:
+            raise VolumeError("%s was not received completely" % key)
+        store.swap(doc, key, key2)
+        rec["incoming"] = None
         store.meta.commit(doc)
         store.collect(doc)
 
@@ -498,7 +533,7 @@ class SRs(api.SR_skeleton):
             device = host.connect(array, vol, meta.wwn)
             if Meta(device).load()["sr"]["uuid"] != sr:
                 raise VolumeError("%s belongs to another SR" % vol)
-            disk.save_json(disk.sr_dir(sr) + "/sr.json",
+            host.save_json(disk.sr_dir(sr) + "/sr.json",
                            dict(conf, meta_device=device, meta_wwn=meta.wwn))
             store = Store(sr)
             doc = store.meta.load()

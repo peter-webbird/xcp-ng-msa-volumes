@@ -10,6 +10,7 @@ import xapi.storage.api.v5.volume as volume
 from xapi.storage import log
 
 from msavol.disk import Disk
+from msavol.move import Move
 from msavol.volumes import SRs, Store, Volumes
 
 VERSION = "0.1"
@@ -28,7 +29,8 @@ class Plugin(plugin.Plugin_skeleton):
             "vendor": "xcp-ng-msa-volumes", "copyright": "LGPL-2.1", "version": VERSION,
             "required_api_version": "5.0",
             "features": ["VDI_CREATE", "VDI_DESTROY", "VDI_RESIZE", "VDI_SNAPSHOT",
-                         "VDI_CLONE", "VDI_CONFIG_CBT"] if is_volume else [],
+                         "VDI_CLONE", "VDI_CONFIG_CBT", "VDI_MIRROR", "VDI_MIRROR_IN",
+                         "VDI_COMPOSE"] if is_volume else ["VDI_MIRROR_IN"],
             "configuration": {
                 "address": "management address of each controller, comma-separated",
                 "username": "array user with the standard role",
@@ -43,29 +45,43 @@ class Plugin(plugin.Plugin_skeleton):
         return "See /var/log/SMlog"
 
 
-class Datapath(datapath.Datapath_skeleton):
-    @staticmethod
-    def _disk(uri):
-        parts = urlparse(uri)
-        return Disk(Store(parts.netloc), parts.path.strip("/"))
+def _disk(uri):
+    parts = urlparse(uri)
+    return Disk(Store(parts.netloc), parts.path.strip("/"))
 
+
+class Datapath(datapath.Datapath_skeleton):
     def attach(self, dbg, uri, domain):
-        return {"implementations": self._disk(uri).attach(domain)}
+        return {"implementations": _disk(uri).attach(domain)}
 
     def activate(self, dbg, uri, domain):
-        self._disk(uri).activate(domain)
+        _disk(uri).activate(domain)
 
     def deactivate(self, dbg, uri, domain):
-        self._disk(uri).deactivate(domain)
+        _disk(uri).deactivate(domain)
 
     def detach(self, dbg, uri, domain):
-        self._disk(uri).detach(domain)
+        _disk(uri).detach(domain)
 
     def open(self, dbg, uri, persistent):
         pass
 
     def close(self, dbg, uri):
         pass
+
+    def import_activate(self, dbg, uri, domain):
+        return _disk(uri).import_activate()
+
+
+class Data(datapath.Data_skeleton):
+    def mirror(self, dbg, uri, domain, remote):
+        disk = _disk(uri)
+        key = disk.move.start("send", remote)
+        return ["MirrorV1", "/".join([disk.store.sr, disk.vdi, key])]
+
+    def stat(self, dbg, operation):
+        sr, vdi, key = operation[1].split("/")
+        return Move(sr, vdi).status(key)
 
 
 def main():
@@ -78,5 +94,6 @@ def main():
         "SR": lambda: volume.SR_commandline(SRs()),
         "Volume": lambda: volume.Volume_commandline(Volumes()),
         "Datapath": lambda: datapath.Datapath_commandline(Datapath()),
+        "Data": lambda: datapath.Data_commandline(Data()),
     }[group]()
     getattr(commands, method.lower())()
