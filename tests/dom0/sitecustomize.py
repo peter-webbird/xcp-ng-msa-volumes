@@ -44,7 +44,11 @@ if "MSAVOL_HOST" in os.environ:
         pool=N(get_all=lambda: ["pool"], get_master=lambda _: next(
             h for h in HOSTS if HOSTS[h]["master"])),
         secret=N(get_by_uuid=lambda u: u, get_value=lambda u: {"s-1": "sim"}[u]),
-        session=N(logout=lambda: None))
+        session=N(logout=lambda: None),
+        VDI=N(get_all_records_where=lambda _: {"vdi": {"VBDs": ["vbd"]}}),
+        VBD=N(get_VM=lambda _: "vm"),
+        VM=N(get_current_operations=lambda _: {
+            "task": "migrate_send" if os.path.exists(LAB + "/migrating") else "x"}))
     pool._session = lambda: N(xenapi=xenapi)
 
     # MSAVOL_CRASH=<Array or Meta method>: die right after it.

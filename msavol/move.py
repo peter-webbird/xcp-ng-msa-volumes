@@ -4,7 +4,7 @@ Out of this SR: XAPI calls Data.mirror. A process on the VM's host copies the di
 an NBD server, while tapdisk logs which blocks the VM changes. It then copies those,
 and so on, until few are left. When XAPI stops the VM to continue it elsewhere,
 Disk.deactivate() waits until the rest is copied, and fails if it cannot be. So XAPI
-never starts a VM on a copy that lacks something.
+never starts a VM on a copy that lacks something. Data.stat cannot tell it that late.
 
 Into this SR from a driver of the same kind (SMAPIv3): XAPI writes to a new disk through
 its tapdisk. Nothing here is involved.
@@ -86,7 +86,7 @@ class Client:
     def connect(cls, uri):
         parts = urlparse(uri)  # nbd+unix:///<export>?socket=<path>
         path = parse_qs(parts.query)["socket"][0]
-        for left in range(30, -1, -1):  # the proxy may still be starting
+        for left in range(TIMEOUT, -1, -1):  # the proxy may still be starting
             sock = socket.socket(socket.AF_UNIX)
             try:
                 sock.connect(path)
@@ -125,7 +125,7 @@ def serve(sock, size, opened, write):
     """The server's side of one connection, for clients that only write. opened(name)
     is called for each client, and write(offset, data) for each request, several at
     once. Like tapdisk's, it starts over after a client has said goodbye, because
-    tapdisk as the client does that whenever it is paused."""
+    tapdisk as the client does that whenever it is paused. Returns if none follows."""
     lock = threading.Lock()
 
     def handle(handle_id, offset, data):
@@ -139,8 +139,11 @@ def serve(sock, size, opened, write):
             sock.sendall(REPLY.pack(0x67446698, error, handle_id))
 
     while True:
-        sock.sendall(b"NBDMAGICIHAVEOPT" + struct.pack(">H", 3))
-        flags = struct.unpack(">I", _receive(sock, 4))[0]
+        try:
+            sock.sendall(b"NBDMAGICIHAVEOPT" + struct.pack(">H", 3))
+            flags = struct.unpack(">I", _receive(sock, 4))[0]
+        except (OSError, host.HostError):
+            return
         while True:
             _, option, length = OPTION.unpack(_receive(sock, OPTION.size))
             data = bytes(_receive(sock, length))
@@ -208,8 +211,9 @@ class Move:
     def stop(self):
         while self.running():
             pid = self.load()["pid"]
-            if pid:
-                with contextlib.suppress(ProcessLookupError):
+            if pid:  # not during a log change, as the guest is paused then
+                with host.lock("move-step-" + self.vdi), \
+                        contextlib.suppress(ProcessLookupError):
                     os.kill(pid, signal.SIGKILL)
             time.sleep(0.05)
 
@@ -247,6 +251,13 @@ class Move:
             self.stop()
             self.update(failed=True)
         return complete
+
+    def reopened(self):
+        """Before the disk is opened. If the VM reboots once the copy is complete, the
+        copy lacks everything from then on, and xapi may not have noticed."""
+        st = self.load()
+        if st and st["kind"] == "send" and st["complete"]:
+            self.update(failed=True, finished=False)
 
     def finish(self):
         """After the disk was closed: waits for the rest. Returns whether all is there."""
@@ -313,16 +324,18 @@ class Sender:
 
     def _changed(self, path):
         """The changed parts of the disk, as (offset, length)"""
-        found = []
-        for run in re.finditer(b"[^\0]+", self._bits(path)):
+        bits, start, end = self._bits(path), 0, 0
+        for run in re.finditer(b"[^\0]+", bits):
             for n in range(run.start() * 8, run.end() * 8):
-                if run.group()[n // 8 - run.start()] >> n % 8 & 1:
+                if bits[n // 8] >> n % 8 & 1:
                     offset = n * meta.CBT_BLOCK
-                    if found and sum(found[-1]) == offset and found[-1][1] < MIB:
-                        found[-1] = found[-1][0], found[-1][1] + meta.CBT_BLOCK
-                    else:
-                        found.append((offset, meta.CBT_BLOCK))
-        return found
+                    if offset != end or end - start == MIB:
+                        if end:
+                            yield start, end - start
+                        start = offset
+                    end = offset + meta.CBT_BLOCK
+        if end:
+            yield start, end - start
 
     def run(self, uri):
         remote = Client.connect(uri)
@@ -330,33 +343,36 @@ class Sender:
         self.size = os.lseek(device, 0, os.SEEK_END)
         if remote.size < self.size:
             raise host.HostError("the other disk is smaller")
-        self._next_log()  # from now on, changes are logged
-        self.copy(device, remote, [(n, MIB) for n in range(0, self.size, MIB)], True)
+        with host.lock("move-step-" + self.move.vdi):
+            self._next_log()  # from now on, changes are logged
+        self.copy(device, remote, ((n, MIB) for n in range(0, self.size, MIB)), True)
         while True:
-            parts, last = self.step()
-            if parts:
-                self.copy(device, remote, parts, False)
+            changes, last = self.step()
+            if changes:
+                self.copy(device, remote, self._changed(changes), False)
             if last:
                 break
-            if not parts:
-                remote.idle(0.25)
+            for _ in range(0 if changes else 20):  # reading a large log takes a while
+                remote.idle(0.05)
+                if os.path.exists(self.move.end):
+                    break
         self.move.update(finished=True)
 
     def step(self):
-        """Returns what to copy next, and whether that is the last."""
+        """Returns the log with what to copy next, and whether that is the last."""
         with host.lock("move-step-" + self.move.vdi):
             end = host.load_json(self.move.end)
             if end:
-                return (self._changed(self.log), True) if end["closed"] else ([], False)
+                return (self.log, True) if end["closed"] else (None, False)
             blocks = bin(int.from_bytes(self._bits(self.log), "little")).count("1")
             if blocks * meta.CBT_BLOCK <= BRIEF:
                 if not self.move.load()["complete"]:
                     self.move.update(complete=True, progress=1.0)
                     log.info("%s: the copy is complete", self.move.vdi)
-                return [], False
+                return None, False
             old = self.log
             self._next_log()
-        return self._changed(old), False
+        return old, False
 
     def copy(self, device, remote, parts, blank):
         """Leaves out zeros if the other disk is blank."""
@@ -482,20 +498,22 @@ class Receiver:
             sockets.append(sock)
         self.move.update(ready=True)
         threading.Thread(target=self._accept, daemon=True, args=(
-            sockets[0], self._passed, lambda name: None, self.write_vm)).start()
-        self._accept(sockets[1], lambda conn: conn, self.use_base, self.write_base)
+            sockets[0], self._passed, lambda name: None, self.write_vm, True)).start()
+        self._accept(sockets[1], lambda conn: conn, self.use_base, self.write_base, False)
 
     def _accept(self, sock, *args):
         while True:
             threading.Thread(target=self._connection, daemon=True,
                              args=(sock.accept()[0],) + args).start()
 
-    def _connection(self, conn, unwrap, opened, write):
+    def _connection(self, conn, unwrap, opened, write, vital):
         try:
             with unwrap(conn) as sock:
                 serve(sock, self.size, opened, write)
-        except Exception as e:  # then the other side notices too
+        except Exception as e:
             log.info("%s: a connection ended: %s", self.move.vdi, e)
+            if vital:  # the VM's tapdisk just goes on without it
+                self.move.update(failed=True)
 
     @staticmethod
     def _passed(conn):

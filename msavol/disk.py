@@ -73,8 +73,6 @@ class Disk:
                     rec = self._record()
                 if rec["nodata"]:
                     raise host.HostError("this snapshot's data was destroyed")
-                if rec["incoming"]:  # xapi goes on even if Volume.compose failed
-                    raise host.HostError("this disk was not moved here completely")
                 array = self.store.array
                 device = host.connect(array, rec["vol"], rec["wwn"])
                 try:
@@ -102,6 +100,9 @@ class Disk:
             st = self.state()
             if not st["active"]:
                 rec = self._record()
+                if rec["incoming"]:  # xapi goes on even if Volume.compose failed
+                    raise host.HostError("this disk was not moved here completely")
+                self.move.reopened()
                 item = rec["log"] if rec["rw"] else None
                 while item:
                     # Claim the log, then look again: the master does the same
@@ -131,12 +132,28 @@ class Disk:
         moving = st and st["active"] == [domain] and self.move.closing()
         with host.lock(self.vdi):
             st = host.load_json(self.path)
-            if st:
-                self._deactivate(st, domain, moving)
+            if not st or self._deactivate(st, domain, moving):
+                return
+        if self._migrating():
+            self.detach(domain)  # xapi does not call this after an error
+            raise host.HostError("%s could not be moved: the other SR lacks the last "
+                                 "changes" % self.vdi)
+        self.move.forget()
+
+    def _migrating(self):
+        """Xapi does not say so when it gives up a move after the copy was complete, for
+        example because another disk's copy failed. The VM may then run on for months,
+        and an error at the end would kill it if it is about to go to another host."""
+        try:
+            return pool.migrating(self.vdi)
+        except Exception as e:
+            log.error("cannot ask xapi whether %s is being moved: %s", self.vdi, e)
+            return True
 
     def _deactivate(self, st, domain, moving=False):
+        """Returns False if the disk was being moved and the other SR lacks something."""
         if domain not in st["active"]:
-            return
+            return True
         moved = True
         if len(st["active"]) == 1:
             if st["paused"]:
@@ -152,9 +169,7 @@ class Disk:
             st["move_log"] = None
         st["active"].remove(domain)
         host.save_json(self.path, st)
-        if not moved:
-            raise host.HostError("%s could not be moved: the other SR lacks the last "
-                                 "changes" % self.vdi)
+        return moved
 
     def detach(self, domain):
         with host.lock(self.vdi):
@@ -182,6 +197,14 @@ class Disk:
 
     # -- moving to and from other SRs, see move.py ---------------------------
 
+    def start_move(self, remote):
+        self._stop_sending()  # xapi may have given up an earlier one, see _migrating()
+        return self.move.start("send", remote)
+
+    def _stop_sending(self):
+        self.move.stop()
+        self.end_move()
+
     def log_move(self, path):
         """Tapdisk now logs changes there."""
         with host.lock(self.vdi):
@@ -198,10 +221,11 @@ class Disk:
                 self._switch(st)  # change tracking may have been enabled meanwhile
 
     def _forget_move(self, in_use):
-        """When the disk is detached. If it is still in use after that, xapi gives up
-        moving it to another SR, as it attaches the disk once more for that."""
+        """When the disk is detached. Xapi attaches it once more to move it to another
+        SR, until the copies of all disks of the VM are complete. If this one is not,
+        xapi has given up."""
         st = self.move.load()
-        if not st or in_use and st["kind"] == "receive":
+        if not st or in_use and (st["kind"] == "receive" or st["complete"]):
             return
         if st["kind"] == "receive":
             base, complete = self.move.received()
@@ -211,9 +235,10 @@ class Disk:
                                    [self.vdi, base])
                 Disk(self.store, base).detach("move-" + self.vdi)
         else:
-            self.move.stop()
-            self.end_move()
+            self._stop_sending()
         self.move.forget()
+        if st["kind"] == "send" and st["complete"]:
+            host.save_json(self.move.path, st)  # for reopened(), if the VM reboots
 
     def import_activate(self):
         """Volume.compose will be called for this disk. Until then it is incomplete."""
@@ -226,6 +251,9 @@ class Disk:
     def switch(self):
         """Moves a running disk to the log the metadata names. Every write is in
         one log or the other. Returns True if the disk is in use here."""
+        move = self.move.load()
+        if move and move["kind"] == "send" and move["complete"] and not self._migrating():
+            self._stop_sending()
         with host.lock(self.vdi):
             st = host.load_json(self.path)
             if not st or not st["active"]:

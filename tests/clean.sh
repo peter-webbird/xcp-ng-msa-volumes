@@ -15,7 +15,7 @@ for tpg in "$cfg"/loopback/naa.6001405000000*/tpgt_1; do
     echo NULL >"$tpg/nexus"
     rmdir "$tpg" "$(dirname "$tpg")"
 done 2>/dev/null
-for hba in "$cfg"/core/iblock_90[0-9]; do
+for hba in "$cfg"/core/iblock_9[01][0-9]; do
     [ -d "$hba" ] && find "$hba" -mindepth 1 -maxdepth 1 -type d -exec rmdir {} + ; rmdir "$hba"
 done 2>/dev/null
 for state in /var/tmp/msavol-lab-[0-9]*/[ab]/run/*/*.json; do

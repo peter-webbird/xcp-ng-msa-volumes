@@ -578,13 +578,13 @@ class Other:
         self.data[offset:offset + len(data)] = data
 
 
-class MovesOut(Case):
+class MoveOut(Case):
     """The calls that xapi makes to move a running VM's disk to another SR."""
-    number = 8
 
     def start(self, disk):
         """Returns the other disk and what xapi asks the progress of."""
         lab = self.lab
+        open(lab.dir + "/migrating", "w").close()
         path = "%s/nbd-%s" % (lab.dir, disk[:8])
         other = Other(path, 64 << 20)
         self.uri = "msa://%s/%s" % (lab.sr, disk)
@@ -598,12 +598,19 @@ class MovesOut(Case):
             if st["complete"] or st["failed"]:
                 return st
 
+    def detach(self, domain):
+        self.lab.call("a", "Datapath.detach", uri=self.uri, domain=domain)
+
     def stop_vm(self):
         self.lab.call("a", "Datapath.deactivate", uri=self.uri, domain="1")
 
     def end(self):
-        for domain in "10":
-            self.lab.call("a", "Datapath.detach", uri=self.uri, domain=domain)
+        self.detach("1")
+        os.unlink(self.lab.dir + "/migrating")
+
+
+class MovesOut(MoveOut):
+    number = 8
 
     def test_move(self):
         lab = self.lab
@@ -625,11 +632,10 @@ class MovesOut(Case):
         other, operation = self.start(disk)
         other.delay = 0.005
         time.sleep(3)  # several rounds
-        self.refused("being moved", lab.call, "a", "Data.mirror", uri=self.uri,
-                     domain="1", remote="nbd+unix:///x?socket=x")
         stop.set()
         writer.join()
         self.assertEqual(self.wait(operation)["failed"], False)
+        self.detach("0")  # xapi does this first
         for n in range(1000, 1010):  # not copied before the VM stops
             guest.write(n, 9)
             expected[n] = 9
@@ -637,34 +643,50 @@ class MovesOut(Case):
         self.assertEqual([other.data[n << 16] for n in range(1024)], expected)
         self.end()
         self.assertEqual(lab.contents(disk, 1024), expected)
-        self.assertEqual([f for f in os.listdir("%s/a/run" % lab.dir) if disk in f], [])
+        left = os.listdir(lab.dir + "/a/run") + os.listdir("%s/a/run/%s" % (
+            lab.dir, lab.sr))
+        self.assertEqual([f for f in left if disk in f], [disk + ".move"])
 
-    def test_a_move_that_fails_at_the_end_stops_xapi(self):
+    def test_given_up_after_the_copy_was_complete(self):
+        """Xapi does not say so. What the VM does later must not fail for it."""
         lab = self.lab
-        for how in ("closed", "hangs"):
-            disk = lab.create()
-            guest = lab.plug("a", disk)
-            guest.write(1, 1)
+        disk = lab.create()
+        guest = lab.plug("a", disk)
+        for again in (True, False):
             other, operation = self.start(disk)
             self.assertTrue(self.wait(operation)["complete"])
-            if how == "closed":
+            self.detach("0")
+            os.unlink("%s/nbd-%s" % (lab.dir, disk[:8]))
+            guest.write(1, 1)
+            if not again:
                 other.conn.shutdown(socket.SHUT_RDWR)
-            else:
-                other.delay = 20
-            guest.write(2, 2)
-            self.refused("lacks the last changes", self.stop_vm)
-            self.end()
-            self.assertEqual(lab.contents(disk, 3), [0, 1, 2])
+        os.unlink(lab.dir + "/migrating")
+        guest.write(2, 2)
+        lab.unplug("a", disk)
+        self.assertEqual(lab.contents(disk, 3), [0, 1, 2])
+
+        guest = lab.plug("a", disk)
+        _, operation = self.start(disk)
+        self.assertTrue(self.wait(operation)["complete"])
+        self.detach("0")
+        os.unlink(lab.dir + "/migrating")
+        lab.vol("enable_cbt", disk)
+        snap = lab.vol("snapshot", disk)["key"]
+        guest.write(3, 3)
+        self.assertEqual(lab.changed(snap, disk), {3})
+        lab.unplug("a", disk)
 
     def test_given_up(self):
         lab = self.lab
         disk = lab.create()
         guest = lab.plug("a", disk)
+        guest.write(0, 0xff)
         for connected in (True, False):
             other, operation = self.start(disk)
+            other.delay = 20  # a copy that is not complete
             if connected:
-                self.wait(operation)
-            lab.call("a", "Datapath.detach", uri=self.uri, domain="0")
+                time.sleep(1)
+            self.detach("0")
             self.assertTrue(self.wait(operation)["failed"])
             os.unlink("%s/nbd-%s" % (lab.dir, disk[:8]))
             guest.write(1, 1)
@@ -679,15 +701,48 @@ class MovesOut(Case):
         """xapi refuses to move a tracked disk; so does the driver."""
         _, operation = self.start(disk)
         st = self.wait(operation)
-        self.lab.call("a", "Datapath.detach", uri=self.uri, domain="0")
+        self.detach("0")
         self.assertTrue(st["failed"])
         raise PluginError("tracked")
 
 
-class MovesIn(Case):
+class BrokenMovesOut(MoveOut):
+    number = 10
+
+    def test_a_move_that_fails_at_the_end_stops_xapi(self):
+        lab = self.lab
+        for how in ("closed", "hangs", "rebooted", "rebooted, detached"):
+            disk = lab.create()
+            guest = lab.plug("a", disk)
+            guest.write(1, 1)
+            other, operation = self.start(disk)
+            self.assertTrue(self.wait(operation)["complete"])
+            if how == "closed":
+                other.conn.shutdown(socket.SHUT_RDWR)
+            elif how == "hangs":
+                other.delay = 20
+            elif how == "rebooted":
+                lab.unplug("a", disk)
+                guest = lab.plug("a", disk)
+                self.assertTrue(self.wait(operation)["failed"])
+            else:
+                self.stop_vm()
+                self.detach("0")
+                self.detach("1")
+                guest = lab.plug("a", disk)
+            self.detach("0")
+            guest.write(2, 2)
+            self.refused("lacks the last changes", self.stop_vm)
+            self.assertFalse(os.path.exists("%s/a/run/%s/%s.json" % (
+                lab.dir, lab.sr, disk)))  # xapi may not call detach now
+            self.stop_vm()
+            self.end()
+            self.assertEqual(lab.contents(disk, 3), [0, 1, 2])
+
+
+class MoveIn(Case):
     """The calls that xapi makes to move a running VM's disk here from an SR with an
     older driver."""
-    number = 9
     SIZE = 8 << 20
 
     def call(self, method, disk, domain):
@@ -696,6 +751,7 @@ class MovesIn(Case):
 
     def start(self, base_of=None):
         """Returns the two disks, the snapshot, and a connection for the VM's writes."""
+        self.bye = move.REQUEST.pack(0x25609513, 0, move.DISCONNECT, bytes(8), 0, 0)
         lab = self.lab
         leaf = lab.create(8)
         dummy = lab.vol("snapshot", leaf)["key"]
@@ -722,6 +778,14 @@ class MovesIn(Case):
         self.call("deactivate", disk, domain)
         self.call("detach", disk, domain)
 
+    def not_usable(self, disk, host="a"):
+        self.refused("not moved here completely", self.lab.plug, host, disk)
+        self.lab.unplug(host, disk)
+
+
+class MovesIn(MoveIn):
+    number = 9
+
     def read(self, disk):
         self.lab.plug("a", disk)
         with open(self.lab.disk_state("a", disk)["device"], "rb", 0) as f:
@@ -738,19 +802,23 @@ class MovesIn(Case):
         before = None
         for turn in range(2):
             leaf, base, dummy, vm = self.start(before)
-            expected = bytearray(old)
+            expected, recent = bytearray(old), []
 
             def write():
                 offset = rng.randrange(self.SIZE // 512) * 512
                 length = min(rng.choice([1, 1, 2, 8, 300]) * 512, self.SIZE - offset)
                 data = bytes([rng.randrange(256)]) * length
+                # Which of two writes at the same time wins is anyone's guess.
+                if any(o < offset + length and offset < o + n for o, n in recent):
+                    vm.settle()
+                recent[:] = recent[1 - move.REQUESTS:] + [(offset, length)]
                 vm.write(offset, data)
                 expected[offset:offset + length] = data
             for _ in range(50):  # before the other connection is there
                 write()
             vm.settle()
             # The snapshot on the other side pauses its tapdisk, which reconnects.
-            vm.sock.sendall(move.REQUEST.pack(0x25609513, 0, 2, bytes(8), 0, 0))
+            vm.sock.sendall(self.bye)
             vm = move.Client(vm.sock, b"")
             copier = self.copier(base)
             for offset in range(0, self.SIZE, 256 << 10):
@@ -764,10 +832,11 @@ class MovesIn(Case):
             for _ in range(50):
                 write()
             vm.settle()
+            vm.sock.sendall(self.bye)
             vm.sock.close()
             self.refused("not received completely", lab.vol, "compose", leaf, key2=base)
             self.end(leaf, "MIR123abc")
-            self.refused("not moved here completely", lab.plug, "a", leaf)
+            self.not_usable(leaf)
             self.refused("not received completely", lab.vol, "compose", leaf, key2=dummy)
             lab.vol("compose", leaf, key2=base)
             lab.vol("destroy", dummy)
@@ -778,25 +847,43 @@ class MovesIn(Case):
         self.assertFalse([n for n, v in lab.array_state().items()
                           if v["maps"] and not n.endswith("-meta")])
 
+
+class BrokenMovesIn(MoveIn):
+    number = 11
+
     def test_an_incomplete_disk_is_never_used(self):
         lab = self.lab
-        volumes = set(lab.array_state())
-        leaf, base, dummy, vm = self.start()
-        vm.write(0, bytes(512))
-        vm.settle()
-        copier = self.copier(base)
-        copier.write(0, bytes(4096))
-        copier.settle()
-        with open("%s/b/run/%s/%s.move" % (lab.dir, lab.sr, leaf)) as f:
-            os.kill(json.load(f)["pid"], 9)
-        self.end(base, "CP123abc")
-        self.end(leaf, "MIR123abc")
-        self.refused("not received completely", lab.vol, "compose", leaf, key2=base)
-        self.refused("not moved here completely", lab.plug, "a", leaf)
-        self.refused("not moved here completely", lab.vol, "snapshot", leaf)
-        for disk in (dummy, leaf, base):
-            lab.vol("destroy", disk)
-        self.assertEqual(set(lab.array_state()), volumes)
+        for how in ("killed", "disconnected", "master is gone"):
+            volumes = set(lab.array_state())
+            leaf, base, dummy, vm = self.start()
+            vm.write(0, bytes(512))
+            vm.settle()
+            copier = self.copier(base)
+            copier.write(0, bytes(4096))
+            copier.settle()
+            self.end(base, "CP123abc")
+            if how == "killed":
+                with open("%s/b/run/%s/%s.move" % (lab.dir, lab.sr, leaf)) as f:
+                    os.kill(json.load(f)["pid"], 9)
+            elif how == "disconnected":  # its tapdisk says goodbye, if it can
+                vm.sock.close()
+                time.sleep(0.5)
+            if how == "master is gone":
+                lab.hosts["a"]["down"] = True
+                lab.save_hosts()
+                self.call("deactivate", leaf, "MIR123abc")
+                self.refused("HOST_OFFLINE", self.call, "detach", leaf, "MIR123abc")
+                del lab.hosts["a"]["down"]
+                lab.save_hosts()
+                self.not_usable(leaf, "b")
+            else:
+                self.end(leaf, "MIR123abc")
+            self.refused("not received completely", lab.vol, "compose", leaf, key2=base)
+            self.not_usable(leaf)
+            self.refused("not moved here completely", lab.vol, "snapshot", leaf)
+            for disk in (dummy, leaf, base):
+                lab.vol("destroy", disk)
+            self.assertEqual(set(lab.array_state()), volumes)
 
 
 class Failures(Case):

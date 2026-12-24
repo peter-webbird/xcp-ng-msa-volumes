@@ -82,8 +82,8 @@ block tracking, so switch that off first.
 - **From this SR to any other:** the VM's host copies the disk, then what the VM changed
   meanwhile, and so on until less than 128 MiB is left. If the VM writes faster than the
   copy goes, this does not end: cancel it. When XAPI stops the VM, the rest is copied
-  before it continues elsewhere. If that fails, the VM stops, and its disk here is
-  complete.
+  before it continues elsewhere. If that fails, or the VM has rebooted meanwhile, the
+  move fails and the VM stops. Its disk here is complete.
 - **To this SR from an older driver (LVM, NFS):** the driver receives what the VM writes
   and what XAPI copies at the same time, straight into the new disk. A disk that did not
   arrive completely cannot be started; delete it, the original is still there.

@@ -76,7 +76,7 @@ class Datapath(datapath.Datapath_skeleton):
 class Data(datapath.Data_skeleton):
     def mirror(self, dbg, uri, domain, remote):
         disk = _disk(uri)
-        key = disk.move.start("send", remote)
+        key = disk.start_move(remote)
         return ["MirrorV1", "/".join([disk.store.sr, disk.vdi, key])]
 
     def stat(self, dbg, operation):
