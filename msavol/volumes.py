@@ -15,7 +15,7 @@ import xapi.storage.api.v5.volume as api
 
 from msavol import array as msa
 from msavol import disk, host, pool
-from msavol.meta import CBT_BLOCK, VOLUME_SIZE, Meta, editing, xapi_bitmap
+from msavol.meta import CBT_BLOCK, VOLUME_SIZE, Meta, MetaError, editing, xapi_bitmap
 
 log = logging.getLogger("msavol")
 
@@ -496,9 +496,35 @@ class Volumes(api.Volume_skeleton):
 class SRs(api.SR_skeleton):
 
     def probe(self, dbg, configuration):
-        conf = _conf_with_password(configuration)
-        msa.Array(str(uuid.uuid4()), conf).pool_space()
-        return [{"configuration": configuration, "complete": True, "extra_info": {}}]
+        """What SR.create needs, then each SR that already exists."""
+        found = [{"configuration": configuration, "complete": True, "extra_info": {}}]
+        for sr in self._find(_conf_with_password(configuration)):
+            if configuration.get("sr_uuid", sr["uuid"]) == sr["uuid"]:
+                found.append({"configuration": dict(configuration, sr_uuid=sr["uuid"]),
+                              "complete": True, "sr": sr, "extra_info": {}})
+        return found
+
+    def _find(self, conf):
+        array, found = msa.Array(str(uuid.uuid4()), conf), []
+        array.pool_space()  # which fails if there is no such pool
+        for array.prefix in array.sr_prefixes():
+            try:
+                found.append(self._stat(array, self._read_info(array)))
+            except (MetaError, host.HostError, OSError) as e:
+                log.warning("cannot read %smeta: %s", array.prefix, e)
+        return found
+
+    @staticmethod
+    def _read_info(array):
+        name = array.prefix + "meta"
+        wwn = array.volumes()[name].wwn
+        with host.lock(name):  # so that attach() does not lose its connection to this
+            in_use = name in host.mapped(array)
+            try:
+                return Meta(host.connect(array, name, wwn)).load()["sr"]
+            finally:
+                if not in_use:
+                    host.disconnect(array, name, wwn)
 
     def create(self, dbg, sr_uuid, configuration, name, description):
         conf = _conf_with_password(configuration)
@@ -506,31 +532,37 @@ class SRs(api.SR_skeleton):
         vol = msa.meta_name(sr_uuid)
         if array.volumes():
             raise VolumeError("the array already has volumes named %s*" % array.prefix)
-        wwn = array.create(vol, VOLUME_SIZE).wwn
-        try:
-            device = host.connect(array, vol, wwn)
-            Meta(device).format({
-                "sr": {"uuid": sr_uuid, "name": name, "description": description},
-                "vdis": {}, "leaked": [], "unsure": []})
-            host.disconnect(array, vol, wwn)
-        except Exception:
-            host.disconnect(array, vol, wwn)
-            array.delete(vol, wwn, False)
-            raise
+        with host.lock(vol):
+            wwn = array.create(vol, VOLUME_SIZE).wwn
+            try:
+                device = host.connect(array, vol, wwn)
+                Meta(device).format({
+                    "sr": {"uuid": sr_uuid, "name": name, "description": description},
+                    "vdis": {}, "leaked": [], "unsure": []})
+                host.disconnect(array, vol, wwn)
+            except Exception:
+                host.disconnect(array, vol, wwn)
+                array.delete(vol, wwn, False)
+                raise
         return dict(configuration, sr_uuid=sr_uuid)
 
     def attach(self, dbg, configuration):
         conf = _conf_with_password(configuration)
         sr = conf.get("sr_uuid")
-        if not sr:
-            raise VolumeError("missing device-config: sr_uuid")
+        if not sr:  # XAPI's disaster recovery cannot say which
+            found = [s["uuid"] for s in self._find(conf)]
+            if len(found) != 1:
+                raise VolumeError("missing device-config: sr_uuid, one of " +
+                                  (", ".join(found) or "none"))
+            sr = found[0]
         array = msa.Array(sr, conf)
         vol = msa.meta_name(sr)
         meta = array.volumes().get(vol)
         if meta is None:
             raise api.SR_does_not_exist(sr)
         with host.lock(sr):
-            device = host.connect(array, vol, meta.wwn)
+            with host.lock(vol):
+                device = host.connect(array, vol, meta.wwn)
             if Meta(device).load()["sr"]["uuid"] != sr:
                 raise VolumeError("%s belongs to another SR" % vol)
             host.save_json(disk.sr_dir(sr) + "/sr.json",
@@ -580,11 +612,14 @@ class SRs(api.SR_skeleton):
 
     def stat(self, dbg, sr):
         store = Store(sr)
-        info = store.meta.load()["sr"]
-        free = store.array.pool_space()
-        used = sum(v.allocated for v in store.array.volumes().values())
+        return self._stat(store.array, store.meta.load()["sr"])
+
+    @staticmethod
+    def _stat(array, info):
+        free = array.pool_space()
+        used = sum(v.allocated for v in array.volumes().values())
         # The pool is shared, so "total" is what this SR has plus what is left.
-        return {"sr": sr, "uuid": sr, "name": info["name"],
+        return {"sr": info["uuid"], "uuid": info["uuid"], "name": info["name"],
                 "description": info["description"], "free_space": free,
                 "total_space": used + free, "datasources": [], "clustered": True,
                 "health": ["Healthy", ""]}

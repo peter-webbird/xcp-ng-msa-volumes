@@ -8,6 +8,7 @@ import hashlib
 import http.client
 import json
 import logging
+import re
 import ssl
 import time
 import uuid
@@ -202,6 +203,13 @@ class Array:
                                      int(v["allocated-size-numeric"]) * BLOCK,
                                      v["serial-number"].lower())
         return found
+
+    def sr_prefixes(self):
+        """The prefix of every SR that this pool holds, also of other XCP-ng pools."""
+        return [v["volume-name"][:-4] for v in self.call("show", "volumes").get(
+                    "volumes", [])
+                if re.match("xv[0-9a-z]{4}-meta$", v["volume-name"])
+                and v["storage-pool-name"].lower() == self.pool.lower()]
 
     def pool_space(self):
         """Free bytes of the pool, shared with everything else in it."""

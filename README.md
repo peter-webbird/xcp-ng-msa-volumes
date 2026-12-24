@@ -20,6 +20,7 @@ IN210P003). It has never run on a real XCP-ng host. Do the
 | Live migration of a VM between hosts of the pool | yes |
 | Changed block tracking for Xen Orchestra backups and replication | yes |
 | Moving the disks of a running VM to or from another SR | yes, not with changed block tracking on |
+| Finding an SR that exists already, to connect it to a new pool | yes |
 | Snapshot with memory | not tested |
 
 Things to know before choosing it:
@@ -73,6 +74,30 @@ small one, so lowering `min_free_gib` does not help. Free some space first.
 
 In Xen Orchestra, backup and replication jobs need *Use NBD* and changed block
 tracking (CBT) switched on. Without them every run copies the whole disk.
+
+## Connecting an SR that exists already
+
+For example after installing the hosts again. The disks keep their names, but which VM
+they belong to is only in the old pool's own backup.
+
+**Never connect an SR to two pools at the same time.** Neither notices the other in time,
+and both write to its records. Disconnect it from the old pool first, or be sure that
+its hosts are off for good.
+
+List the SRs in a pool of the array. This only reads:
+
+    xe sr-probe type=msa-vol host-uuid=<host> device-config:address=... \
+      device-config:username=... device-config:password=... device-config:pool=A \
+      device-config:cert_sha256=...
+
+Then introduce the SR, and connect every host of the pool to it:
+
+    xe secret-create value=<password>
+    xe sr-introduce uuid=<SR> type=msa-vol shared=true content-type=user name-label="MSA A"
+    xe pbd-create sr-uuid=<SR> host-uuid=<host> device-config:sr_uuid=<SR> \
+      device-config:password_secret=<uuid of the secret> device-config:address=... \
+      device-config:username=... device-config:pool=A device-config:cert_sha256=...
+    xe pbd-plug uuid=<PBD>
 
 ## Moving disks of a running VM
 

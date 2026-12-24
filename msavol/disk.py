@@ -199,7 +199,10 @@ class Disk:
 
     def start_move(self, remote):
         self._stop_sending()  # xapi may have given up an earlier one, see _migrating()
-        return self.move.start("send", remote, tasks=pool.migrations(self.vdi))
+        tasks = pool.migrations(self.vdi)
+        if not tasks:  # then _migrating() could never tell
+            raise host.HostError("xapi is not moving a VM that uses this disk")
+        return self.move.start("send", remote, tasks=tasks)
 
     def _stop_sending(self):
         self.move.stop()

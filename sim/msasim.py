@@ -412,7 +412,7 @@ class Sim:
         for name, v in self.state["volumes"].items():
             used = int(run("dmsetup", "status", self._dm(v)).split()[3])
             found.append({"volume-name": name, "wwn": v["wwn"].upper(),
-                          "serial-number": v["serial"],
+                          "serial-number": v["serial"], "storage-pool-name": "A",
                           "blocksize": BLOCK, "total-size-numeric": v["size"] // BLOCK,
                           "allocated-size-numeric": used,
                           "snapshot-retention-priority": v["priority"]})

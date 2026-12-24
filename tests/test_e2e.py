@@ -8,6 +8,7 @@ import subprocess
 import threading
 import time
 import unittest
+import uuid
 
 from lab import Lab, PluginError
 from msavol import move
@@ -191,6 +192,52 @@ class Lifecycle(Case):
         lab.call("a", "SR.attach", configuration=lab.conf)
         lab.call("a", "SR.destroy", sr=lab.sr)
         self.assertEqual(lab.array_state(), {})
+
+
+class ExistingSRs(Case):
+    number = 12
+
+    def test_existing_srs_are_found(self):
+        lab = self.lab
+        disk = lab.create()
+        lab.plug("a", disk).write(0, 7)
+        lab.unplug("a", disk)
+        name = lab.document()["sr"]["name"]
+        conf = dict(lab.conf)
+        del conf["sr_uuid"]
+
+        def probe(**more):
+            new, *srs = lab.call("b", "SR.probe", configuration=dict(conf, **more))
+            self.assertNotIn("sr", new)
+            for sr in srs:
+                self.assertEqual(sr["configuration"]["sr_uuid"], sr["sr"]["uuid"])
+            return {sr["sr"]["uuid"]: sr["sr"]["name"] for sr in srs}
+
+        def mapped():
+            return {n: v["maps"] for n, v in lab.array_state().items()}
+        before = mapped()
+        self.assertEqual(probe(), {lab.sr: name})
+        self.assertEqual(mapped(), before)
+        self.assertEqual(lab.contents(disk, 1, "b"), [7])  # still attached
+        for h in "ab":
+            lab.call(h, "SR.detach", sr=lab.sr)
+        self.assertEqual(probe(), {lab.sr: name})
+        self.assertFalse(any(mapped().values()))
+
+        lab.api("create/volume/pool/A/size/8192/xvzzzz-meta")  # not formatted
+        other = str(uuid.uuid4())
+        lab.call("a", "SR.create", uuid=other, name="other", description="",
+                 configuration=conf)
+        self.assertEqual(probe(), {lab.sr: name, other: "other"})
+        self.assertEqual(probe(sr_uuid=other), {other: "other"})
+        self.refused(other, lab.call, "a", "SR.attach", configuration=conf)
+        lab.call("a", "SR.attach", configuration=dict(conf, sr_uuid=other))
+        lab.call("a", "SR.destroy", sr=other)
+        lab.api("delete/volumes/xvzzzz-meta")
+        for h in "ab":
+            self.assertEqual(lab.call(h, "SR.attach", configuration=conf), lab.sr)
+        self.assertEqual(lab.contents(disk, 1), [7])
+        lab.vol("destroy", disk)
 
 
 class ChangedBlocks(Case):
