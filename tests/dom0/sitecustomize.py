@@ -121,6 +121,7 @@ if "MSAVOL_HOST" in os.environ:
         def refuse(*args, **kwargs):
             raise array.ArrayError("refused for this test")
         setattr(array.Array, crash[3:], refuse)
+        del os.environ["MSAVOL_CRASH"]  # not in what it leaves behind
     elif crash:
         owner = array.Array if hasattr(array.Array, crash) else meta.Meta
         real = getattr(owner, crash)

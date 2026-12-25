@@ -1,5 +1,6 @@
 """This host's side: SCSI paths, multipath, device-mapper and tapdisk."""
 import contextlib
+import ctypes
 import fcntl
 import glob
 import json
@@ -255,8 +256,18 @@ def dm_create(name, device, offset, length):
             "0 %d linear %s %d" % (length // 512, device, offset // 512))
 
 
+def dm_hold(name):
+    """Keeps in memory what the kernel has of a change log, until the result is closed.
+    It would forget what it could not write when tapdisk closes the log."""
+    with open(dm_path(name), "rb") as f:
+        size = f.seek(0, os.SEEK_END)
+        if ctypes.CDLL(None).mlockall(2):  # MCL_FUTURE: what is mapped from now on
+            raise HostError("cannot lock memory")
+        return mmap.mmap(f.fileno(), size, prot=mmap.PROT_READ)
+
+
 def dm_flush(name):
-    """Raises if the disk lacks anything that is set in memory. If a write fails, the
+    """Needs dm_hold(). Raises if the disk lacks anything that is set in memory. If a write fails, the
     kernel says so only once, maybe to tapdisk, which ignores it. From then on it takes
     the data for written."""
     with open(dm_path(name), "rb") as f:

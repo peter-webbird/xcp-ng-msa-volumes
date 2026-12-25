@@ -4,6 +4,7 @@ State lives in /var/run/msavol/<sr>/<vdi>.json, so it survives a toolstack
 restart and disappears with a reboot, just like the devices it describes.
 """
 import contextlib
+import glob
 import logging
 import os
 import subprocess
@@ -57,22 +58,24 @@ class Disk:
                        Meta.log_length(item["size"]))
 
     def _hold_log(self, item):
-        """Before tapdisk closes a log. When nobody has it open, the kernel forgets what
-        it could not write, and then nobody can tell that something is missing."""
-        if item:
-            with contextlib.suppress(OSError):
-                return open(self._log_path(item), "rb")
-        return None
+        """To be called before tapdisk closes a log. None if there is none, or on error."""
+        try:
+            return host.dm_hold(self._log_name(item)) if item else None
+        except (OSError, host.HostError) as e:
+            log.error("%s: cannot hold the change log: %s", self.vdi, e)
+            return None
 
-    def _close_log(self, item, held=None, complete=True):
-        """If not all of it is on disk, it stays marked as open: everything changed."""
+    def _close_log(self, item, held, closed=True):
+        """Unless all of it is on disk, it stays marked as open: everything changed.
+        closed is False if tapdisk had died."""
+        complete = False
         if held:
             with held:
                 try:
                     host.dm_flush(self._log_name(item))
+                    complete = closed
                 except (OSError, host.HostError) as e:
                     log.error("%s: some changes are not known: %s", self.vdi, e)
-                    complete = False
         host.dm_remove(self._log_name(item))
         if complete:
             with contextlib.suppress(OSError):
@@ -92,16 +95,18 @@ class Disk:
                 if rec["nodata"]:
                     raise host.HostError("this snapshot's data was destroyed")
                 array = self.store.array
-                device = host.connect(array, rec["vol"], rec["wwn"])
-                try:
-                    pid, minor = host.tap_create()
-                except Exception:
-                    host.disconnect(array, rec["vol"], rec["wwn"])
-                    raise
-                st = {"vol": rec["vol"], "wwn": rec["wwn"], "device": device,
-                      "pid": pid, "minor": minor, "domains": [], "active": [],
-                      "log": None, "paused": False, "move_log": None,
-                      "info": self.store.describe(self.vdi, rec)}
+                with host.lock(rec["vol"]):  # see _unmap()
+                    device = host.connect(array, rec["vol"], rec["wwn"])
+                    try:
+                        pid, minor = host.tap_create()
+                    except Exception:
+                        host.disconnect(array, rec["vol"], rec["wwn"])
+                        raise
+                    st = {"vol": rec["vol"], "wwn": rec["wwn"], "device": device,
+                          "pid": pid, "minor": minor, "domains": [], "active": [],
+                          "log": None, "paused": False, "move_log": None,
+                          "info": self.store.describe(self.vdi, rec)}
+                    host.save_json(self.path, st)
             if domain not in st["domains"]:
                 st["domains"].append(domain)
             host.save_json(self.path, st)
@@ -137,7 +142,7 @@ class Disk:
                                   not rec["rw"], self._log_path(item))
                 except host.HostError:
                     if item:
-                        self._close_log(item)
+                        self._close_log(item, self._hold_log(item))
                     raise
                 st["log"] = item
             if domain not in st["active"]:
@@ -182,8 +187,9 @@ class Disk:
             held = self._hold_log(item)
             closed = host.tap_close(st["pid"], st["minor"])
             if item:
-                self._close_log(item, held, closed)
                 st["log"] = None
+                host.save_json(self.path, st)  # first, as only this process can check it
+                self._close_log(item, held, closed)
             if moving:
                 moved = self.move.finish()
             st["move_log"] = None
@@ -324,7 +330,7 @@ class Disk:
         if not st["paused"]:
             st["paused"] = True
             host.save_json(self.path, st)
-            self._background("resume")
+            self._background("resume", self.vdi)
         host.tap_pause(st["pid"], st["minor"])  # harmless if it already is
         host.tap_unpause(st["pid"], st["minor"], log_path)
         st.update(changes, paused=False)
@@ -332,8 +338,8 @@ class Disk:
 
     def _background(self, task, *args):
         return subprocess.Popen(
-            [sys.executable, "-m", "msavol.disk", task, self.store.sr, self.vdi] +
-            list(args), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            [sys.executable, "-m", "msavol.disk", task, self.store.sr] + list(args),
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
 
     def attached(self):
@@ -347,8 +353,11 @@ class Disk:
             st = host.load_json(self.path)
             if not st or st["log"] != item:
                 return False
-            host.dm_flush(self._log_name(item))
-            return True
+            with host.dm_hold(self._log_name(item)):
+                if not os.path.exists("/proc/%d" % st["pid"]):
+                    return False  # then what it left in memory may be gone already
+                host.dm_flush(self._log_name(item))
+                return True
 
 
 def _watchdog(sr, vdi):
@@ -368,17 +377,19 @@ def _watchdog(sr, vdi):
         time.sleep(10)
 
 
-def _unmap(sr, vdi, vol, wwn):
-    """Removes the devices and the mapping of a detached disk, once the array answers.
-    Ends if the SR is detached: attaching it again does the same."""
+def _unmap(sr, vol, wwn):
+    """Removes the devices and the mapping of a detached volume, once the array answers.
+    Another disk may have it by then, see Store.swap(). Ends if the SR is detached:
+    attaching it again does the same."""
     from msavol.volumes import Store
     while True:
         time.sleep(UNMAP_AFTER)
         store = Store(sr)
         try:
             store.array.pool_space()  # without locks, as this can take minutes
-            with host.lock(vdi):
-                if not os.path.exists(Disk(store, vdi).path):  # else in use again
+            with host.lock(vol):
+                if all((host.load_json(path) or {}).get("vol") != vol
+                       for path in glob.glob(sr_dir(sr) + "/*.json")):
                     host.disconnect(store.array, vol, wwn)
             return
         except (OSError, ArrayError, host.HostError) as e:
