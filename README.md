@@ -22,7 +22,7 @@ lab's VMs were PV), and runs of days.
 | Live migration of a VM between hosts of the pool | yes |
 | Changed block tracking for Xen Orchestra backups and replication | yes |
 | Moving disks to or from another SR while the VM runs | yes, no changed block tracking meanwhile |
-| The same while the VM is off | to this SR: yes. From it: [avoid it for now](#moving-disks-of-a-vm-that-is-off) |
+| The same while the VM is off | yes, [with a workaround](#moving-disks-of-a-vm-that-is-off) for a bug in XAPI |
 | Finding an SR that exists already, to connect it to a new pool | yes |
 | High availability, and disks that several VMs share | yes, no changed block tracking for those |
 | The VMs' definitions on the SR, for disaster recovery | yes, by `xe-backup-metadata` |
@@ -172,30 +172,23 @@ block tracking, so switch that off first.
 
 ### Moving disks of a VM that is off
 
-To this SR from an older driver, this works. **From this SR, avoid it until the lab has
-confirmed the workaround below.** It is for a bug in XAPI 26.1.23 that concerns all drivers
-of this kind (SMAPIv3). The data is copied correctly, but XAPI never closes the new disk:
-
-- **The next time the toolstack of the host that made the copy restarts, XAPI takes the
-  move for unfinished and deletes the new disk.** The original is gone by then, so the data
-  is lost.
-- The VM only starts on that host, and the new disk cannot be deleted.
-- Moving it back fails at the end and leaves the VM pointing to a deleted disk. The
-  original is still there, but no longer attached. Attach it to the VM again.
+This works in both directions. From this SR, the driver works around a bug in XAPI 26.1.23
+that concerns all drivers of this kind (SMAPIv3): XAPI never closes the new disk and keeps
+the move on record. The next time the toolstack of that host restarts, XAPI takes the move
+for unfinished and **deletes the new disk**, when the original is long gone.
 
 So when XAPI detaches the old disk, the driver asks it to close the new one, then checks
 that XAPI has the move no longer on record. If not, the move fails, and the original stays
-as it was. SMlog has the reason. A copy may stay on the other SR, until the toolstack
-restarts; it is not needed. The move also fails if something else reads the disk before
-all disks of the VM are moved, such as `xe vdi-copy`. Do not attach the disk to another
-VM meanwhile.
+as it was. In the lab, moved disks survived a restart of the toolstack, and so did the
+original after a move that failed.
 
-The closing and the check use internals of XAPI, which an update may change; moves with
-the VM off then fail. XAPI's own fix (xapi-project/xen-api#7334) was in no release in
-December 2026. Once XCP-ng has it, `pool.close_moved()` can go.
-
-Until then, move the disk while the VM runs, or copy it with `xe vdi-copy`, attach the copy
-and delete the original.
+- If a move fails, SMlog on the host that made the copy says `the move of ... is given up`
+  and why. XAPI may show another reason. A useless copy can stay on the other SR; delete it.
+- The move also fails if something else reads the disk before all disks of the VM are
+  moved, such as `xe vdi-copy`. Do not attach the disk to another VM meanwhile.
+- The closing and the check use internals of XAPI, which an update may change; moves with
+  the VM off then fail. XAPI's own fix (xapi-project/xen-api#7334) was in no release in
+  December 2026. Once XCP-ng has it, `pool.close_moved()` can go.
 
 ### Warm migration
 

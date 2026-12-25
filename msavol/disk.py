@@ -205,9 +205,13 @@ class Disk:
         if domain.startswith("u0_mirror_") and st and domain in st["domains"] and \
                 move and move["complete"] and \
                 all(d.startswith("u0_") for d in st["active"]):
-            if move["failed"] or not move["finished"]:
-                raise host.HostError("%s was opened during its move" % self.vdi)
-            pool.close_moved(self.store.sr, self.vdi, domain)  # calls deactivate()
+            try:
+                if move["failed"] or not move["finished"]:
+                    raise host.HostError("%s was opened during its move" % self.vdi)
+                pool.close_moved(self.store.sr, self.vdi, domain)  # calls deactivate()
+            except Exception as e:  # xapi may report something else
+                log.error("the move of %s is given up: %s", self.vdi, e)
+                raise
 
     def _detach(self, domain):
         with host.lock(self.vdi):

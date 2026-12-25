@@ -875,6 +875,8 @@ class MovesOut(MoveOut):
         lab.plug("a", disk, "u0_copy")
         self.refused("lacks", lab.unplug, "a", disk, "u0_copy")
         self.refused("opened during", self.detach, self.XAPI)
+        with open(lab.dir + "/a.log") as f:
+            self.assertIn("given up: %s was opened during" % disk, f.read())
         os.unlink("%s/nbd-%s" % (lab.dir, disk[:8]))
         self.assertEqual(lab.contents(disk, 1024), expected)
         closed = self.closed().count(disk)
