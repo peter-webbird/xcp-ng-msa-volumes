@@ -6,11 +6,12 @@ so a snapshot costs only the blocks that change afterwards. There is no LVM, no
 VHD chain and no coalescing, and it installs beside the stock drivers without
 changing them.
 
-**Status: prototype.** On 25 December 2026 it passed a [lab test](#lab) on two real
-XCP-ng 8.3 hosts with a simulated array, over iSCSI. Its array commands work on a real
-MSA 2060 (firmware IN210P003). The two have never been used together. **Not tested yet:**
-Xen Orchestra, HVM VMs (the lab's VMs were PV), restoring into a new pool, a pool that is
-really full, several paths, Fibre Channel, controller failover, and long runs.
+**Status: prototype.** On 25 December 2026 it passed two rounds of [lab tests](#lab) on
+real XCP-ng 8.3 hosts with a simulated array, over iSCSI with one and two paths. That
+includes Xen Orchestra's backup, replication, restore and warm migration. Its array
+commands work on a real MSA 2060 (firmware IN210P003). The two have never been used
+together. **Not tested yet:** real hosts with a real MSA, Fibre Channel, HVM VMs (the
+lab's VMs were PV), and runs of days.
 
 ## What works
 
@@ -44,7 +45,8 @@ Things to know before choosing it:
   high threshold is),
   but it cannot stop existing disks from growing. Watch the pool's free space.
   Past its high threshold an overcommitted pool also switches off write-back
-  caching, which slows down every write.
+  caching, which slows down every write. In the lab, VMs went on after space was freed
+  again, but the simulated array lets writes wait. A real one may refuse them.
 - Snapshots took 0.1 to 2 seconds on an idle MSA 2060. Its management can get slow,
   with 16 seconds just to connect; the cause is not known. Snapshots then take
   longer, but running VMs do not wait for them. The driver waits up to 3 minutes for
@@ -115,7 +117,13 @@ In a new pool, connect the SR as above, then restore the VMs that have disks on 
 
     xe-restore-metadata -u <SR> -m sr
 
-It asks for a typed `yes`.
+It asks for a typed `yes`. Two limits of these tools:
+
+- They do not keep the VMs' snapshots. The snapshots' disks stay on the SR.
+- Of a VM and its replica made by Xen Orchestra, only the first is restored, also with
+  `--force`, as both have the same MAC seed. So better keep replicas on another SR. Or
+  delete the replica's VM record, and import the VM from its file on the backup disk:
+  `xe vm-import filename=<VM>.vmmeta sr-uuid=<SR> --metadata --preserve`.
 
 XAPI's own replication (`xe sr-enable-database-replication`) refuses this SR. With XAPI
 26.1.23 it cannot work for any driver of this kind (SMAPIv3): XAPI forgets which pool the
@@ -157,8 +165,7 @@ Xen Orchestra's *warm migration* is another way. It needs one more setting, in
 Without it, the second step fails when the old VM is already shut down and blocked
 from starting. Nothing is lost then: unblock it with `xe vm-param-remove uuid=<uuid>
 param-name=blocked-operations param-key=start` (and again with `start_on`), and start
-it. This comes from reading Xen Orchestra's code of 23 December 2026 and is not tested
-yet.
+it. With the setting, it worked in the lab.
 
 ## How it stays safe
 
@@ -202,8 +209,8 @@ commands as the MSA.
 4. Install the driver and create the SR as above, plus `device-config:min_free_gib=1`
    if the disk is smaller than about 400 GiB (only the simulator allows that).
 
-Then check, in this order (the run of 25 December 2026 did all but Xen Orchestra, the new
-pool and multipathing): start a VM; live-migrate it; snapshot it under load;
+Then check, in this order (on 25 December 2026 all of it was done, except the last item,
+about the heartbeat disk with multipathing): start a VM; live-migrate it; snapshot it under load;
 revert; grow a disk after the revert; replicate it with Xen Orchestra twice and see
 that the second run is incremental; move the disk of a running, unimportant VM from
 an LVM SR to this one and back, while it writes; pull the power of the host running it
