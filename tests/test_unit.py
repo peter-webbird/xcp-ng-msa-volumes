@@ -86,6 +86,8 @@ class Replies(unittest.TestCase):
                 a._login()
                 self.assertEqual("".join(tried), asked)
                 self.assertEqual((a.session, a.address), ("key of " + asked[-1], asked[-1]))
+            with open(a.hint, "wb") as f:
+                f.write(b"\xff")  # damaged
             hung = "xy"
             with self.assertRaisesRegex(array.ArrayError, "commands do not"):
                 a._login()

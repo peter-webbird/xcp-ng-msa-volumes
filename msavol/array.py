@@ -123,7 +123,7 @@ class Array:
         busy, patience, last = True, 20, None
         # Every call from xapi is a new process, which would wait for a dead controller
         # again. So the next one starts with the one that worked instead.
-        with contextlib.suppress(OSError), open(self.hint) as f:
+        with contextlib.suppress(OSError, ValueError), open(self.hint) as f:
             last = f.read()
         addresses = sorted(self.addresses, key=lambda address: address != last)
         while busy:
