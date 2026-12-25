@@ -115,8 +115,11 @@ class Lifecycle(Case):
 
         listed = {v["key"]: v for v in lab.call("a", "SR.ls", sr=lab.sr)}
         self.assertEqual(set(listed), {disk, snap, clone})
-        self.assertFalse(listed[snap]["read_write"])
-        self.assertTrue(listed[clone]["read_write"])
+        self.assertTrue(listed[snap]["read_write"])  # replicas inherit it
+        s = lab.plug("a", snap)
+        self.assertRaises(OSError, s.write, 0, 9)
+        lab.unplug("a", snap)
+        self.assertEqual(lab.contents(snap, 1), [1])
         self.assertLess(listed[disk]["physical_utilisation"], 32 << 20)
         for name, v in lab.array_state().items():
             self.assertEqual(v["priority"], "never-delete", name)
@@ -820,6 +823,37 @@ class MovesOut(MoveOut):
         guest.write(3, 3)
         self.assertEqual(lab.changed(snap, disk), {3})
         lab.unplug("a", disk)
+
+    def test_disk_of_a_vm_that_is_off(self):
+        """Xapi attaches the disk, but does not activate it."""
+        lab = self.lab
+        disk = lab.create()
+        guest = lab.plug("a", disk)
+        expected = [n % 251 for n in range(1024)]
+        for n in range(1024):
+            guest.write(n, expected[n])
+        lab.unplug("a", disk)
+        other, operation = self.start(disk)
+        self.assertEqual(self.wait(operation), {
+            "failed": False, "complete": True, "progress": 1.0})
+        self.detach("0")
+        self.assertEqual([other.data[n << 16] for n in range(1024)], expected)
+        self.assertEqual(lab.contents(disk, 1024), expected)
+        os.unlink("%s/nbd-%s" % (lab.dir, disk[:8]))
+
+        for closed in (False, True):  # should the VM start nevertheless
+            other, operation = self.start(disk)
+            other.delay = 1  # 64 MiB, 8 at once, so 8 seconds
+            time.sleep(1)
+            guest = lab.plug("a", disk)
+            guest.write(1, 77)
+            if closed:
+                lab.unplug("a", disk)
+            self.assertTrue(self.wait(operation)["failed"])
+            if not closed:
+                lab.unplug("a", disk)
+            self.detach("0")
+            os.unlink("%s/nbd-%s" % (lab.dir, disk[:8]))
 
     def test_given_up(self):
         lab = self.lab

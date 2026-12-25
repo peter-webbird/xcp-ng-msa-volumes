@@ -5,6 +5,7 @@ an NBD server, while tapdisk logs which blocks the VM changes. It then copies th
 and so on, until few are left. When XAPI stops the VM to continue it elsewhere,
 Disk.deactivate() waits until the rest is copied, and fails if it cannot be. So XAPI
 never starts a VM on a copy that lacks something. Data.stat cannot tell it that late.
+If the VM is off, XAPI makes the same calls, but the disk is attached and not open.
 
 Into this SR from a driver of the same kind (SMAPIv3): XAPI writes to a new disk through
 its tapdisk. Nothing here is involved.
@@ -341,9 +342,14 @@ class Sender:
         self.size = os.lseek(device, 0, os.SEEK_END)
         if remote.size < self.size:
             raise host.HostError("the other disk is smaller")
+        everything = ((n, MIB) for n in range(0, self.size, MIB))
+        if not self.disk.state()["active"]:  # the VM is off, and see reopened()
+            self.copy(device, remote, everything, True)
+            self.move.update(complete=True, finished=True, progress=1.0)
+            return
         with host.lock("move-step-" + self.move.vdi):
             self._next_log()  # from now on, changes are logged
-        self.copy(device, remote, ((n, MIB) for n in range(0, self.size, MIB)), True)
+        self.copy(device, remote, everything, True)
         while True:
             changes, last = self.step()
             if changes:

@@ -83,9 +83,11 @@ class Store:
         return rec
 
     def describe(self, key, rec, allocated=0):
+        # Snapshots are not writable, and activate() sees to that. But Xen Orchestra gives
+        # a replica what is said here, and other SRs then refuse to write the copy.
         return {
             "key": key, "uuid": rec["uuid"] or key, "name": rec["name"],
-            "description": rec["description"], "read_write": rec["rw"],
+            "description": rec["description"], "read_write": True,
             "sharable": rec["sharable"], "virtual_size": rec["size"],
             "physical_utilisation": allocated,
             "uri": ["msa://%s/%s" % (self.sr, key)], "keys": rec["keys"],

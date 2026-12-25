@@ -21,7 +21,7 @@ lab's VMs were PV), and runs of days.
 | Snapshot, revert, clone, snapshot of a running VM | yes, made by the array |
 | Live migration of a VM between hosts of the pool | yes |
 | Changed block tracking for Xen Orchestra backups and replication | yes |
-| Moving the disks of a running VM to or from another SR | yes, not with changed block tracking on |
+| Moving disks to or from another SR, with the VM on or off | yes, no changed block tracking meanwhile |
 | Finding an SR that exists already, to connect it to a new pool | yes |
 | High availability, and disks that several VMs share | yes, no changed block tracking for those |
 | The VMs' definitions on the SR, for disaster recovery | yes, by `xe-backup-metadata` |
@@ -139,6 +139,18 @@ in `/etc/msavol`, for root only, as XAPI does in its own database. If the array 
 answer, XAPI tries again. Once attached, the heartbeat only needs the SAN. Nothing deletes
 the password when high availability is switched off; you can do that yourself then.
 
+## Replication to and from XOSTOR
+
+The settings of Xen Orchestra's job that worked in the lab, with XOSTOR on the other side:
+
+| | NBD | Purge snapshot data when using CBT |
+|---|---|---|
+| From this SR to XOSTOR | on | on |
+| From XOSTOR to this SR | on | off |
+
+Without NBD, a job from this SR copies everything on each run, and a job to this SR fails
+from the second run on. XOSTOR's documentation advises against NBD, so ask Vates first.
+
 ## Moving disks of a running VM
 
 Written for XAPI 26.1.23, which XCP-ng 8.3 has. XAPI refuses to move a disk with changed
@@ -153,6 +165,7 @@ block tracking, so switch that off first.
 - **To this SR from an older driver (LVM, NFS):** the driver receives what the VM writes
   and what XAPI copies at the same time, straight into the new disk. A disk that did not
   arrive completely cannot be started; delete it, the original is still there.
+- In the lab, moves from XOSTOR to this SR paused the VM's writes for 5 to 9 seconds.
 - A copy may take days. The driver only gives up if the other side does not answer at all
   for 10 minutes. Restarting the toolstack of either host does end the move.
 
