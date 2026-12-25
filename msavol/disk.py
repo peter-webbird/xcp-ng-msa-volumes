@@ -122,13 +122,19 @@ class Disk:
     def _connect(self, rec):
         """In a live migration, the VM is stopped by now and cannot go back to the other
         host. So wait for the array then, instead of failing."""
+        arriving = False
         while True:
             try:
                 return host.connect(self.store.array, rec["vol"], rec["wwn"])
             except ArrayError as e:
-                if not pool.migrations(self.vdi, ("pool_migrate", "migrate_send")):
+                try:
+                    arriving = pool.arriving(self.vdi)
+                except Exception as problem:  # the pool's master may be away as well
+                    log.error("cannot ask xapi about %s: %s", self.vdi, problem)
+                if not arriving:
                     raise
                 log.error("%s: the VM waits for the array: %s", self.vdi, e)
+                self.store.array.session = None  # log in again, to any controller
                 time.sleep(5)
 
     def activate(self, domain):

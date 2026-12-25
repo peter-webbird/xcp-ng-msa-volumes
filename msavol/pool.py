@@ -7,6 +7,8 @@ import socket
 import threading
 from xmlrpc.client import ServerProxy
 
+from msavol.move import Move
+
 log = logging.getLogger("msavol")
 PLUGIN = "msavol"
 XAPI = "/var/run/nonpersistent"  # where it keeps what it attached and moves
@@ -51,16 +53,32 @@ def secret(uuid):
         session.xenapi.session.logout()
 
 
-def migrations(vdi, kinds=("migrate_send",)):
-    """XAPI's tasks that are moving a VM with this disk, by default to other storage."""
+def migrations(vdi):
+    """XAPI's tasks that are moving a VM with this disk to other storage."""
     session = _session()
     try:
         x, found = session.xenapi, []
         for rec in x.VDI.get_all_records_where('field "location" = "%s"' % vdi).values():
             for vbd in rec["VBDs"]:
                 operations = x.VM.get_current_operations(x.VBD.get_VM(vbd))
-                found += [t for t, name in operations.items() if name in kinds]
+                found += [t for t, name in operations.items() if name == "migrate_send"]
         return found
+    finally:
+        session.xenapi.session.logout()
+
+
+def arriving(vdi):
+    """Whether a VM with this disk is being moved to another host, or could be: a disk
+    that is moved to this SR at the same time belongs to no VM until that is over."""
+    session = _session()
+    try:
+        x, kinds = session.xenapi, ("pool_migrate", "migrate_send")
+        vms = [x.VBD.get_VM(vbd) for rec in x.VDI.get_all_records_where(
+            'field "location" = "%s"' % vdi).values() for vbd in rec["VBDs"]]
+        if not vms:
+            vms, kinds = x.VM.get_all(), ("migrate_send",)
+        return any(name in kinds for vm in vms
+                   for name in x.VM.get_current_operations(vm).values())
     finally:
         session.xenapi.session.logout()
 
@@ -71,14 +89,18 @@ def before_migration(vm_uuid):
     try:
         x, srs = session.xenapi, set()
         vm = x.VM.get_by_uuid(vm_uuid)
+        moving = "migrate_send" in x.VM.get_current_operations(vm).values()
         target = x.VM.get_scheduled_to_be_resident_on(vm)
         if target == "OpaqueRef:NULL":
             target = x.VM.get_resident_on(vm)
         for vbd in x.VM.get_VBDs(vm):
             vdi = x.VBD.get_VDI(vbd)
-            if vdi != "OpaqueRef:NULL":
-                srs.add(x.VDI.get_SR(vdi))
-        srs = [x.SR.get_uuid(sr) for sr in srs if x.SR.get_type(sr) == "msa-vol"]
+            if vdi == "OpaqueRef:NULL" or x.SR.get_type(x.VDI.get_SR(vdi)) != "msa-vol":
+                continue
+            sr = x.SR.get_uuid(x.VDI.get_SR(vdi))
+            move = Move(sr, x.VDI.get_location(vdi)).load() if moving else None
+            if not (move and move["kind"] == "send" and move["complete"]):  # it stays
+                srs.add(sr)
     finally:
         session.xenapi.session.logout()
     return next(filter(None, (_call(target, "answers", [sr]) for sr in srs)), None)

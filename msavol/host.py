@@ -183,10 +183,11 @@ def _wait_for_disk(scsi_id, lun):
 
 def connect(array, name, wwn):
     """Maps a volume to this host only and returns its block device."""
+    # Without the lock, as others would wait here too if the array is away.
+    mine = array.known_initiators(initiators())
+    if not mine:
+        raise HostError("the array does not know any initiator of this host")
     with lock("lun"):
-        mine = array.known_initiators(initiators())
-        if not mine:
-            raise HostError("the array does not know any initiator of this host")
         maps = array.visible(mine)
         current = maps.get(name, {})
         # Reuse a mapping only if it covers every path at the same LUN.
@@ -232,7 +233,7 @@ def disconnect(array, name, wwn):
     """Removes every local trace of a volume, then its mapping."""
     with lock("lun"):
         _forget("3" + wwn)
-    # Without the lock, as each disk of a VM would wait here if the array is away.
+    # Without the lock, see connect().
     mine = array.known_initiators(initiators())
     with lock("lun"):
         current = array.visible(mine).get(name)

@@ -1319,25 +1319,41 @@ class Outages(Case):
                                 "-vmuuid", vm, "-reason", "source"], env=lab.env("a"),
                                stdout=subprocess.PIPE, universal_newlines=True)
             return p.returncode, p.stdout
-        vm = "b OpaqueRef:NULL other %s" % lab.sr
-        self.assertEqual(hook(vm), (0, ""))
         disk = lab.create()
+        vm = "b OpaqueRef:NULL other %s/%s" % (lab.sr, disk)
+        self.assertEqual(hook(vm), (0, ""))
         open(lab.dir + "/no-login", "w").close()
         code, text = hook(vm)
         self.assertEqual(code, 2)
         self.assertIn("no controller reachable", text)
         self.assertEqual(hook("b other"), (0, ""))
         self.assertEqual(hook("nowhere " + lab.sr)[0], 1)
+        # A disk that has been moved to another SR does not need this one any more.
+        state = "%s/a/run/%s/%s.move" % (lab.dir, lab.sr, disk)
+        with open(state, "w") as f:
+            json.dump({"kind": "send", "complete": True}, f)
+        for task, code in (("pool-1", 2), ("task-1", 0)):
+            open("%s/%s" % (lab.dir, task), "w").close()
+            self.assertEqual(hook(vm)[0], code)
+            os.unlink("%s/%s" % (lab.dir, task))
+        os.unlink(state)
         self.refused("no controller reachable", lab.plug, "b", disk)
-        open(lab.dir + "/task-1", "w").close()  # now a migration is under way
-        with ThreadPoolExecutor(1) as executor:
-            plugged = executor.submit(lab.plug, "b", disk)
-            time.sleep(4)
-            self.assertFalse(plugged.done())
-            os.unlink(lab.dir + "/no-login")
-            self.assertEqual(plugged.result().read(0), 0)
-        os.unlink(lab.dir + "/task-1")
-        lab.unplug("b", disk)
+        os.unlink(lab.dir + "/no-login")
+        for flags in (("no-login", "task-1", "no-vbd"), ("lost-session", "pool-1")):
+            for name in flags:  # now a migration is under way
+                open("%s/%s" % (lab.dir, name), "w").close()
+            with ThreadPoolExecutor(1) as executor:
+                plugged = executor.submit(lab.plug, "b", disk)
+                time.sleep(4)
+                open(lab.dir + "/no-xapi", "w").close()
+                time.sleep(6)
+                self.assertFalse(plugged.done())
+                os.unlink(lab.dir + "/no-xapi")
+                os.unlink("%s/%s" % (lab.dir, flags[0]))
+                self.assertEqual(plugged.result().read(0), 0)
+            for name in flags[1:]:
+                os.unlink("%s/%s" % (lab.dir, name))
+            lab.unplug("b", disk)
 
     def test_vm_stopped_while_the_array_is_away(self):
         lab = self.lab

@@ -48,6 +48,14 @@ if "MSAVOL_HOST" in os.environ:
         connect(self, address)
     array.Array._open = _open
     away(array.Array, "_login", array.ArrayError("no controller reachable"), "/no-login")
+    visible = array.Array.visible
+
+    def lost(self, mine):
+        if os.path.exists(LAB + "/lost-session"):
+            self.session = "expired"
+            raise array.ArrayError("lost connection")
+        return visible(self, mine)
+    array.Array.visible = lost
     away(array.Array, "pool_space", array.ArrayError("not yet"), "/no-unmap")
     # tcm_loop adds and removes devices by itself when the array maps a volume,
     # rejects LUN scans, and loses count if the host deletes a device.
@@ -73,16 +81,18 @@ if "MSAVOL_HOST" in os.environ:
             h for h in HOSTS if HOSTS[h]["master"])),
         secret=N(get_by_uuid=lambda u: u, get_value=lambda u: {"s-1": "sim"}[u]),
         session=N(logout=lambda: None),
-        VDI=N(get_all_records_where=lambda _: {"vdi": {"VBDs": ["vbd"]}},
-              get_SR=lambda v: v),
+        VDI=N(get_all_records_where=lambda _: {"vdi": {
+                  "VBDs": [] if os.path.exists(LAB + "/no-vbd") else ["vbd"]}},
+              get_SR=lambda v: v.split("/")[0], get_location=lambda v: v.split("/")[-1]),
         VBD=N(get_VM=lambda _: "vm", get_VDI=lambda v: v),
         SR=N(get_uuid=lambda s: s, get_type=lambda s: "msa-vol" if "-" in s else "lvm"),
-        # In tests, a VM's uuid is "<target host> <SR or null>..."
-        VM=N(get_by_uuid=lambda u: u, get_VBDs=lambda u: u.split()[1:],
+        # In tests, a VM's uuid is "<target host> <SR/disk or null>..."
+        VM=N(get_all=lambda: ["vm"], get_by_uuid=lambda u: u, get_VBDs=lambda u: u.split()[1:],
              get_scheduled_to_be_resident_on=lambda u: u.split()[0],
              get_resident_on=lambda u: "a",
              get_current_operations=lambda _: {
-            name[5:]: "migrate_send" for name in os.listdir(LAB) if name[:5] == "task-"}))
+                 name: "migrate_send" if name[:5] == "task-" else "pool_migrate"
+                 for name in os.listdir(LAB) if name[:5] in ("task-", "pool-")}))
 
     def session():
         if os.path.exists(LAB + "/no-xapi"):
