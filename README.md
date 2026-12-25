@@ -34,7 +34,8 @@ Things to know before choosing it:
   management network.** Running VMs do not. A live migration needs it too. The driver
   checks that before one begins, and stops it if the target host gets no answer; the VM
   runs on. If the management goes away during the migration, the VM is paused until it
-  is back.
+  is back. If it is lost all the same, it can neither be started nor shut down: run
+  `xl destroy <domid>` and `xe-toolstack-restart` on the host it came from, then start it.
 - The array allows 512 snapshots with the extended licence, and 1023 volumes per
   host. Clones count as snapshots.
 - The array cannot grow clones, which includes a disk that was reverted to a snapshot.
@@ -57,9 +58,10 @@ Things to know before choosing it:
   a command.
 - An SR takes one snapshot at a time. In the lab each took 2 to 3 seconds in all, and the
   last of six started together was done after 15 to 20.
-- The driver uses the first controller in `address` that answers. One that accepts
-  the login but not commands costs every operation 20 seconds before the next one is
-  tried. Put the healthy one first, and restart the other's management controller.
+- If a controller does not answer, the driver tries the next one in `address`. That takes
+  up to a minute, or 20 seconds if the controller accepts the login but not commands.
+  The host then keeps using the one that worked, until that one fails or the host
+  restarts. To go back earlier, delete `/var/run/msavol/controller-*` there.
 
 ## Install
 

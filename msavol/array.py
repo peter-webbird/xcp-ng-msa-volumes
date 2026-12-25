@@ -4,16 +4,20 @@ Every call that changes the array refuses names outside this SR's prefix, and
 deletes also check the volume's WWN, so other volumes on the array are safe.
 """
 import atexit
+import contextlib
 import hashlib
 import http.client
 import json
 import logging
+import os
 import re
 import ssl
 import time
 import uuid
 from collections import namedtuple
 from urllib.parse import quote
+
+from msavol import host
 
 log = logging.getLogger("msavol")
 
@@ -59,6 +63,7 @@ class Array:
         self.addresses = [a.strip() for a in conf["address"].split(",")]
         self.user = conf["username"]
         self.password = conf["password"]
+        self.hint = "%s/controller-%s" % (host.RUN, quote(conf["address"], safe=","))
         self.pins = [p.strip().replace(":", "").lower()
                      for p in conf.get("cert_sha256", "").split(",")]
         self.pool = conf["pool"]
@@ -115,10 +120,15 @@ class Array:
         digest = hashlib.sha256(
             ("%s_%s" % (self.user, self.password)).encode()).hexdigest()
         deadline = time.time() + 180
-        busy, patience = True, 20
+        busy, patience, last = True, 20, None
+        # Every call from xapi is a new process, which would wait for a dead controller
+        # again. So the next one starts with the one that worked instead.
+        with contextlib.suppress(OSError), open(self.hint) as f:
+            last = f.read()
+        addresses = sorted(self.addresses, key=lambda address: address != last)
         while busy:
             busy, slow, errors = False, False, []
-            for address in self.addresses:
+            for address in addresses:
                 try:
                     reply = self._get(address, "login/" + digest, {"datatype": "json"})
                 except (OSError, ValueError, http.client.HTTPException) as e:
@@ -142,6 +152,11 @@ class Array:
                     continue
                 self.session = status["response"]
                 self.address = address
+                if address != addresses[0]:
+                    with contextlib.suppress(OSError):
+                        os.makedirs(host.RUN, mode=0o700, exist_ok=True)
+                        with open(self.hint, "w") as f:
+                            f.write(address)
                 atexit.register(self._logout)
                 return
             if busy:

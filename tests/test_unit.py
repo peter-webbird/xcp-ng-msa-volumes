@@ -68,20 +68,25 @@ class Replies(unittest.TestCase):
         self.assertEqual((a.session, a.address), ("key", "x"))
 
     def test_a_controller_that_only_accepts_logins_is_skipped(self):
-        a = array.Array(str(uuid.uuid4()), {"address": "x,y", "username": "u",
-                                            "password": "p", "pool": "A"})
-        hung = {"x"}
+        conf = {"address": "x, y", "username": "u", "password": "p", "pool": "A"}
 
         def get(address, path, *args):
-            if address in hung and not path.startswith("login/"):
+            if path.startswith("login/"):
+                tried.append(address)
+            elif address in hung:
                 raise OSError("timed out")
             return {"status": [{"return-code": 1, "response-type-numeric": 0,
                                 "response": "key of " + address}]}
-        a._get = get
-        with mock.patch("atexit.register"):
-            a._login()
-            self.assertEqual((a.session, a.address), ("key of y", "y"))
-            hung.add("y")
+        with mock.patch("atexit.register"), tempfile.TemporaryDirectory() as run, \
+                mock.patch.object(host, "RUN", run + "/new"):
+            for hung, asked in (("", "x"), ("x", "xy"), ("x", "y"), ("", "y"), ("y", "yx"),
+                                ("", "x")):  # the one that worked is remembered
+                a = array.Array(str(uuid.uuid4()), conf)
+                a._get, tried = get, []
+                a._login()
+                self.assertEqual("".join(tried), asked)
+                self.assertEqual((a.session, a.address), ("key of " + asked[-1], asked[-1]))
+            hung = "xy"
             with self.assertRaisesRegex(array.ArrayError, "commands do not"):
                 a._login()
 
