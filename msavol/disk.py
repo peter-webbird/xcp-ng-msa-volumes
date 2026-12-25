@@ -172,7 +172,7 @@ class Disk:
         return moved
 
     def detach(self, domain):
-        move, st = self.move.load(), host.load_json(self.path)
+        st, move = host.load_json(self.path), self.move.load()  # in this order
         self._detach(domain)
         # Did this end the move of a disk whose VM is off? In a live move, XAPI does this
         # while the VM still writes. To give up a move, it may do it twice.

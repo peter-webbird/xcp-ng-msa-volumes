@@ -187,9 +187,12 @@ So when XAPI detaches the old disk, the driver asks it to close the new one, the
 that XAPI has the move no longer on record. If not, the move fails, and the original stays
 as it was. SMlog has the reason. A copy may stay on the other SR, until the toolstack
 restarts; it is not needed. The move also fails if something else reads the disk before
-all disks of the VM are moved, such as `xe vdi-copy`. Both use internals of XAPI, which an update may change; moves with the VM off
-then fail. XAPI's own fix (xapi-project/xen-api#7334) was in no release in December 2026.
-Once XCP-ng has it, `pool.close_moved()` can go.
+all disks of the VM are moved, such as `xe vdi-copy`. Do not attach the disk to another
+VM meanwhile.
+
+The closing and the check use internals of XAPI, which an update may change; moves with
+the VM off then fail. XAPI's own fix (xapi-project/xen-api#7334) was in no release in
+December 2026. Once XCP-ng has it, `pool.close_moved()` can go.
 
 Until then, move the disk while the VM runs, or copy it with `xe vdi-copy`, attach the copy
 and delete the original.
