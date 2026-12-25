@@ -1144,8 +1144,10 @@ class ForgottenMovesIn(MoveIn):
         vm2.sock.close()
         self.closed(leaf2)
         disks.extend([dummy, leaf2, base2])
-        time.sleep(2)  # its base would be closed by now
-        self.assertIn("CP123abc", lab.disk_state("b", base)["domains"])
+        time.sleep(2)  # the first one's base stays open
+        self.assertIn("move-" + leaf, lab.disk_state("b", base)["domains"])
+        copier.write(0, bytes(4096))
+        copier.settle()
         vm.write(0, bytes(512))
         vm.settle()
         # If the connection ends well, only xapi could know whether the move goes on.
@@ -1157,6 +1159,8 @@ class ForgottenMovesIn(MoveIn):
         copier.settle()
         vm.write(0, bytes(512))
         vm.settle()
+        vm.sock.sendall(self.bye)
+        vm.sock.close()
         self.call("deactivate", new, "MIR123abc")
         path = "%s/b/run/%s/%s.json" % (lab.dir, lab.sr, new)
         with open(path) as f:
@@ -1184,14 +1188,18 @@ class BarelyBegunMovesIn(MoveIn):
         lone = lab.create()
         for method in ("attach", "activate"):
             self.call(method, lone, "MIR456def")
+        copy = lab.create()  # the same VM, now off, is moved again
+        self.call("attach", copy, "CP456def")
         lab.vol("destroy", lone)
         self.closed(lone)
+        self.assertEqual(lab.disk_state("b", copy)["domains"], ["CP456def"])
+        self.call("detach", copy, "CP456def")
         used = lab.create()
         lab.plug("b", used)
         lab.vol("destroy", used)  # only a move's disks are closed
         self.assertEqual(lab.disk_state("b", used)["active"], ["1"])
         lab.unplug("b", used)
-        for disk in (dummy, leaf, base):
+        for disk in (dummy, leaf, base, copy):
             lab.vol("destroy", disk)
         self.assertEqual(set(lab.array_state()), volumes)
 

@@ -294,14 +294,10 @@ class Move:
 
 
 def opened_as(sr, domain):
-    """The disks that this host has open as that domain, with all their domains."""
-    run, found = "%s/%s/" % (host.RUN, sr), {}
-    for name in os.listdir(run):
-        if name.endswith(".json"):
-            domains = (host.load_json(run + name) or {}).get("domains", [])
-            if domain in domains:
-                found[name[:-5]] = domains
-    return found
+    """The disks that this host has open as that domain."""
+    run = "%s/%s/" % (host.RUN, sr)
+    return [name[:-5] for name in os.listdir(run) if name.endswith(".json") and
+            domain in (host.load_json(run + name) or {}).get("domains", [])]
 
 
 def receiving(sr, domain):

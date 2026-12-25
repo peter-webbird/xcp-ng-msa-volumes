@@ -307,7 +307,7 @@ class Disk:
                                    [self.vdi, base.vdi])
                     base.detach("move-" + self.vdi)
                 else:
-                    base.close()
+                    base.close(host.load_json(base.path))
         else:
             self._stop_sending()
         self.move.forget()
@@ -326,10 +326,9 @@ class Disk:
         pool.on_master("Volumes", "receive", self.store.sr, [self.vdi])
         return self.move.listen()
 
-    def close(self):
-        """Closes a useless disk, whoever has it open."""
-        st = host.load_json(self.path) or {"domains": []}
-        for domain in st["domains"] or [""]:  # none if a detach was interrupted
+    def close(self, st):
+        """Closes a useless disk for all who have it open in that state."""
+        for domain in st and st["domains"] or [""]:  # none if a detach was interrupted
             self.detach(domain)
 
     def give_up(self):
@@ -338,14 +337,14 @@ class Disk:
         st = host.load_json(self.path)
         if not st or not all(d.startswith(("MIR", "CP", "move-")) for d in st["domains"]):
             return False
-        # Until xapi connects to a base, only its name tells. After that it has another
-        # domain as well, and may belong to another disk of that name.
-        bases = [vdi for d in st["domains"] if d.startswith("MIR") for vdi, domains in
-                 opened_as(self.store.sr, "CP" + d[3:]).items() if len(domains) == 1]
+        bases, move = [], self.move.load()
+        if move and not move["base"]:  # xapi may have opened it, but not connected yet
+            bases = [(vdi, "CP" + d[3:]) for d in st["domains"]
+                     for vdi in opened_as(self.store.sr, "CP" + d[3:])]
         self.move.stop()
-        self.close()
-        for vdi in bases:
-            Disk(self.store, vdi).close()
+        self.close(st)
+        for vdi, domain in bases:
+            Disk(self.store, vdi).detach(domain)
         return True
 
     # -- called by the pool master through the XAPI plugin -------------------
