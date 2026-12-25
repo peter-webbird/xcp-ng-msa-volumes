@@ -58,6 +58,9 @@ Things to know before choosing it:
   a command.
 - An SR takes one snapshot at a time. In the lab each took 2 to 3 seconds in all, and the
   last of six started together was done after 15 to 20.
+- After a host has crashed, deleting a disk takes up to half a minute longer for each disk,
+  until XCP-ng notices that the host is gone. The driver asks every host whether a failed
+  move left the disk open. In the lab that lasted for less than 90 seconds.
 - If a controller does not answer, the driver tries the next one in `address`. That takes
   up to a minute, or 20 seconds if the controller accepts the login but not commands.
   The host then keeps using the one that worked, until that one fails or the host
