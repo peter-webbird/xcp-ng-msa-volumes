@@ -50,8 +50,10 @@ Things to know before choosing it:
   high threshold is),
   but it cannot stop existing disks from growing. Watch the pool's free space.
   Past its high threshold an overcommitted pool also switches off write-back
-  caching, which slows down every write. In the lab, VMs went on after space was freed
-  again, but the simulated array lets writes wait. A real one may refuse them.
+  caching, which slows down every write. If the pool is full: in the lab,
+  a VM that needed new space got write errors, and worked again once space was freed and
+  the VM restarted. A VM that wrote to space it already had did not notice. How a real MSA
+  answers is not known. If it lets writes wait instead, whole hosts can hang.
 - Snapshots took 0.1 to 2 seconds on an idle MSA 2060. Its management can get slow,
   with 16 seconds just to connect; the cause is not known. Snapshots then take
   longer, but running VMs do not wait for them. The driver waits up to 3 minutes for
