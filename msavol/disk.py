@@ -14,7 +14,7 @@ import time
 from msavol import host, pool
 from msavol.array import ArrayError
 from msavol.meta import Meta, MetaError
-from msavol.move import Move, receiver, receiving
+from msavol.move import Move, opened_as, receiver, receiving
 
 log = logging.getLogger("msavol")
 
@@ -333,9 +333,20 @@ class Disk:
             self.detach(domain)
 
     def give_up(self):
-        """Closes a disk whose move to here has failed, and its base."""
+        """Closes a disk whose move to here has failed, and its base. Returns whether it
+        did: not if something else has the disk open."""
+        st = host.load_json(self.path)
+        if not st or not all(d.startswith(("MIR", "CP", "move-")) for d in st["domains"]):
+            return False
+        # Until xapi connects to a base, only its name tells. After that it has another
+        # domain as well, and may belong to another disk of that name.
+        bases = [vdi for d in st["domains"] if d.startswith("MIR") for vdi, domains in
+                 opened_as(self.store.sr, "CP" + d[3:]).items() if len(domains) == 1]
         self.move.stop()
         self.close()
+        for vdi in bases:
+            Disk(self.store, vdi).close()
+        return True
 
     # -- called by the pool master through the XAPI plugin -------------------
 

@@ -999,6 +999,13 @@ class MoveIn(Case):
         self.call("deactivate", disk, domain)
         self.call("detach", disk, domain)
 
+    def closed(self, *disks):
+        deadline = time.time() + 10
+        while [d for d in disks if os.path.exists("%s/b/run/%s/%s.json" % (
+                self.lab.dir, self.lab.sr, d))]:
+            self.assertLess(time.time(), deadline)
+            time.sleep(0.1)
+
     def not_usable(self, disk, host="a"):
         self.refused("not moved here completely", self.lab.plug, host, disk)
         self.lab.unplug(host, disk)
@@ -1110,13 +1117,6 @@ class BrokenMovesIn(MoveIn):
 class ForgottenMovesIn(MoveIn):
     number = 17
 
-    def closed(self, *disks):
-        deadline = time.time() + 10
-        while [d for d in disks if os.path.exists("%s/b/run/%s/%s.json" % (
-                self.lab.dir, self.lab.sr, d))]:
-            self.assertLess(time.time(), deadline)
-            time.sleep(0.1)
-
     def test_xapi_does_not_close_the_disks(self):
         lab = self.lab
         volumes = set(lab.array_state())
@@ -1144,6 +1144,8 @@ class ForgottenMovesIn(MoveIn):
         vm2.sock.close()
         self.closed(leaf2)
         disks.extend([dummy, leaf2, base2])
+        time.sleep(2)  # its base would be closed by now
+        self.assertIn("CP123abc", lab.disk_state("b", base)["domains"])
         vm.write(0, bytes(512))
         vm.settle()
         # If the connection ends well, only xapi could know whether the move goes on.
@@ -1165,6 +1167,31 @@ class ForgottenMovesIn(MoveIn):
         self.closed(new, new_base)
         self.assertFalse([p for p in pids if os.path.exists("/proc/%d" % p)])
         for disk in disks:
+            lab.vol("destroy", disk)
+        self.assertEqual(set(lab.array_state()), volumes)
+
+
+class BarelyBegunMovesIn(MoveIn):
+    number = 18
+
+    def test_disks_that_xapi_never_connected_to(self):
+        lab = self.lab
+        volumes = set(lab.array_state())
+        leaf, base, dummy, vm = self.start()
+        self.call("attach", base, "CP123abc")
+        vm.sock.close()
+        self.closed(leaf, base)
+        lone = lab.create()
+        for method in ("attach", "activate"):
+            self.call(method, lone, "MIR456def")
+        lab.vol("destroy", lone)
+        self.closed(lone)
+        used = lab.create()
+        lab.plug("b", used)
+        lab.vol("destroy", used)  # only a move's disks are closed
+        self.assertEqual(lab.disk_state("b", used)["active"], ["1"])
+        lab.unplug("b", used)
+        for disk in (dummy, leaf, base):
             lab.vol("destroy", disk)
         self.assertEqual(set(lab.array_state()), volumes)
 

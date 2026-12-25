@@ -293,17 +293,21 @@ class Move:
         return st["base"], alive and st["closed"] and not st["failed"]
 
 
-def receiving(sr, domain):
-    """The disks that are being received as that domain."""
-    found = []
-    for name in os.listdir("%s/%s" % (host.RUN, sr)):
-        if name.endswith(".move"):
-            move = Move(sr, name[:-5])
-            disk = host.load_json(move.path[:-5] + ".json")
-            if disk and domain in disk["domains"] and \
-                    (move.load() or {}).get("kind") == "receive":
-                found.append(move.vdi)
+def opened_as(sr, domain):
+    """The disks that this host has open as that domain, with all their domains."""
+    run, found = "%s/%s/" % (host.RUN, sr), {}
+    for name in os.listdir(run):
+        if name.endswith(".json"):
+            domains = (host.load_json(run + name) or {}).get("domains", [])
+            if domain in domains:
+                found[name[:-5]] = domains
     return found
+
+
+def receiving(sr, domain):
+    """Those of them that are being received."""
+    return [vdi for vdi in opened_as(sr, domain)
+            if (Move(sr, vdi).load() or {}).get("kind") == "receive"]
 
 
 def receiver(sr, domain):
