@@ -66,19 +66,17 @@ def migrations(vdi):
 
 
 def _storage(method, **args):
-    """Calls XAPI's storage layer on this host."""
+    """Calls XAPI's storage layer on this host. Its local socket needs no session."""
     import XenAPI
-    session = _session()
     socket.setdefaulttimeout(TIMEOUT)
     try:
         reply = getattr(ServerProxy(
-            "http://_var_lib_xcp_xapi/services/SM?session_id=" + session._session,
-            transport=XenAPI.UDSTransport(), allow_none=True), method)(args)
+            "http://_var_lib_xcp_xapi/services/SM", transport=XenAPI.UDSTransport(),
+            allow_none=True), method)(args)
         if reply["Status"] != "Success":
             raise RuntimeError(reply)
     finally:
         socket.setdefaulttimeout(None)
-        session.xenapi.session.logout()
 
 
 def close_moved(sr, vdi, domain):
@@ -96,7 +94,7 @@ def close_moved(sr, vdi, domain):
                              vm=at["vm"])
                     log.info("%s was moved, and XAPI asked to close the new disk", vdi)
                     return
-        log.info("%s was moved, and XAPI has no datapath for %s", vdi, domain)
+        raise RuntimeError("XAPI has no datapath for %s" % domain)
     except Exception as e:
         log.error("%s was moved, but the new disk may still be open: %s", vdi, e)
 
