@@ -12,12 +12,13 @@ import time
 
 from msavol import host, pool
 from msavol.array import ArrayError
-from msavol.meta import Meta
+from msavol.meta import Meta, MetaError
 from msavol.move import Move, receiver
 
 log = logging.getLogger("msavol")
 
 RESUME_AFTER = 10  # seconds until a guest resumes if a log switch was killed
+UNMAP_AFTER = 30  # seconds until the array is asked again to unmap a disk
 
 
 def sr_dir(sr):
@@ -55,10 +56,27 @@ class Disk:
         host.dm_create(self._log_name(item), self.meta.device, item["off"],
                        Meta.log_length(item["size"]))
 
-    def _close_log(self, item, complete=True):
+    def _hold_log(self, item):
+        """Before tapdisk closes a log. When nobody has it open, the kernel forgets what
+        it could not write, and then nobody can tell that something is missing."""
+        if item:
+            with contextlib.suppress(OSError):
+                return open(self._log_path(item), "rb")
+        return None
+
+    def _close_log(self, item, held=None, complete=True):
+        """If not all of it is on disk, it stays marked as open: everything changed."""
+        if held:
+            with held:
+                try:
+                    host.dm_flush(self._log_name(item))
+                except (OSError, host.HostError) as e:
+                    log.error("%s: some changes are not known: %s", self.vdi, e)
+                    complete = False
         host.dm_remove(self._log_name(item))
         if complete:
-            self.meta.set_clean(item, True)
+            with contextlib.suppress(OSError):
+                self.meta.set_clean(item, True)
 
     # -- datapath ----------------------------------------------------------
 
@@ -82,7 +100,8 @@ class Disk:
                     raise
                 st = {"vol": rec["vol"], "wwn": rec["wwn"], "device": device,
                       "pid": pid, "minor": minor, "domains": [], "active": [],
-                      "log": None, "paused": False, "move_log": None}
+                      "log": None, "paused": False, "move_log": None,
+                      "info": self.store.describe(self.vdi, rec)}
             if domain not in st["domains"]:
                 st["domains"].append(domain)
             host.save_json(self.path, st)
@@ -159,10 +178,11 @@ class Disk:
             if st["paused"]:
                 with contextlib.suppress(host.HostError):  # it may have died
                     self._switch(st)
-            closed = host.tap_close(st["pid"], st["minor"])
             item = st["log"]
+            held = self._hold_log(item)
+            closed = host.tap_close(st["pid"], st["minor"])
             if item:
-                self._close_log(item, closed)
+                self._close_log(item, held, closed)
                 st["log"] = None
             if moving:
                 moved = self.move.finish()
@@ -201,11 +221,12 @@ class Disk:
             host.tap_free(st["pid"], st["minor"])
             os.unlink(self.path)
             try:
+                self.meta.load()  # fails at once without storage, the array in minutes
                 host.disconnect(self.store.array, st["vol"], st["wwn"])
-            except (ArrayError, host.HostError) as e:
-                # Harmless: the next attach reuses the mapping, SR.attach after
-                # a reboot removes it, and so does deleting the disk.
-                log.warning("left %s mapped: %s", st["vol"], e)
+            except (OSError, MetaError, ArrayError, host.HostError) as e:
+                log.warning("left %s mapped for now: %s", st["vol"], e)
+                p = self._background("unmap", st["vol"], st["wwn"])
+                host.leave_service_cgroup(p.pid)
 
     # -- moving to and from other SRs, see move.py ---------------------------
 
@@ -293,23 +314,27 @@ class Disk:
         if live and live != old:  # first, as a failure here must not stop the guest
             self.meta.claim(live)
             self._map_log(live)
+        held = self._hold_log(old)
         self._reopen(st, self._log_path(live), log=live)
         if old and live != old:
-            self._close_log(old)
+            self._close_log(old, held)
 
     def _reopen(self, st, log_path, **changes):
         """Makes tapdisk use another log. The guest is paused for a moment."""
         if not st["paused"]:
             st["paused"] = True
             host.save_json(self.path, st)
-            subprocess.Popen(
-                [sys.executable, "-m", "msavol.disk", self.store.sr, self.vdi],
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
+            self._background("resume")
         host.tap_pause(st["pid"], st["minor"])  # harmless if it already is
         host.tap_unpause(st["pid"], st["minor"], log_path)
         st.update(changes, paused=False)
         host.save_json(self.path, st)
+
+    def _background(self, task, *args):
+        return subprocess.Popen(
+            [sys.executable, "-m", "msavol.disk", task, self.store.sr, self.vdi] +
+            list(args), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
 
     def attached(self):
         """Waits for an attach that is under way."""
@@ -343,7 +368,24 @@ def _watchdog(sr, vdi):
         time.sleep(10)
 
 
+def _unmap(sr, vdi, vol, wwn):
+    """Removes the devices and the mapping of a detached disk, once the array answers.
+    Ends if the SR is detached: attaching it again does the same."""
+    from msavol.volumes import Store
+    while True:
+        time.sleep(UNMAP_AFTER)
+        store = Store(sr)
+        try:
+            store.array.pool_space()  # without locks, as this can take minutes
+            with host.lock(vdi):
+                if not os.path.exists(Disk(store, vdi).path):  # else in use again
+                    host.disconnect(store.array, vol, wwn)
+            return
+        except (OSError, ArrayError, host.HostError) as e:
+            log.warning("%s is still mapped: %s", vol, e)
+
+
 if __name__ == "__main__":
     import xapi.storage.log  # noqa: F401  (sends logging to SMlog)
     from msavol import disk
-    disk._watchdog(*sys.argv[1:])
+    {"resume": disk._watchdog, "unmap": disk._unmap}[sys.argv[1]](*sys.argv[2:])

@@ -1130,6 +1130,73 @@ class Failures(Case):
         snap2 = lab.vol("snapshot", disk)["key"]
         self.assertEqual(lab.changed(snap2, disk), set())
 
+    def maps(self, host):
+        """The disks that the array has mapped to this host"""
+        return [n for n, v in self.lab.array_state().items() if not n.endswith("-meta")
+                and any(m.startswith(host) for m in v["maps"])]
+
+    def test_vm_stopped_while_the_array_is_away(self):
+        lab = self.lab
+        disk, snap = self.tracked()
+        guest = lab.plug("b", disk)
+        guest.write(1, 1)
+        known = lab.vol("stat", disk, "b")
+        before = self.maps("b")
+        for again in (True, False):
+            open(lab.dir + "/outage", "w").close()
+            self.refused("Input/output error", lab.vol, "stat", disk, "a")
+            self.assertEqual(lab.vol("stat", disk, "b"), known)  # xapi asks this first
+            lab.unplug("b", disk)
+            self.assertFalse(os.path.exists("/proc/%d" % guest.pid))
+            self.assertFalse(os.path.exists("%s/b/run/%s/%s.json" % (
+                lab.dir, lab.sr, disk)))
+            self.assertNotIn(disk, subprocess.check_output(
+                ["dmsetup", "ls"], universal_newlines=True))
+            self.assertEqual(self.maps("b"), before)
+            if again:  # opened here again, before the mapping is gone
+                os.rename(lab.dir + "/outage", lab.dir + "/no-unmap")
+                guest = lab.plug("b", disk)
+                os.unlink(lab.dir + "/no-unmap")
+                time.sleep(3)
+                self.assertEqual(self.maps("b"), before)
+                self.assertEqual(guest.read(1), 1)
+        os.unlink(lab.dir + "/outage")
+        for _ in range(100):
+            if len(self.maps("b")) < len(before):
+                break
+            time.sleep(0.1)
+        self.assertEqual(len(self.maps("b")), len(before) - 1)
+        self.assertEqual(lab.changed(snap, disk), self.EVERYTHING)
+        self.assertEqual(lab.contents(disk, 2, "a"), [0, 1])
+
+    def test_changes_that_the_kernel_could_not_write(self):
+        """The VM goes on after the outage. The kernel has reported the lost write once,
+        to tapdisk, and does not try again."""
+        lab = self.lab
+        for closed in (True, False):
+            disk, snap = self.tracked()
+            guest = lab.plug("a", disk)
+            name = "msavol-%s-%x" % (disk, lab.disk_state("a", disk)["log"]["off"])
+            table = subprocess.check_output(["dmsetup", "table", name],
+                                            universal_newlines=True).strip()
+
+            def load(new):
+                for args in (["suspend", "--noflush", "--nolockfs", name],
+                             ["load", name, "--table", new], ["resume", name]):
+                    subprocess.check_call(["dmsetup"] + args)
+            guest.write(1, 1)
+            load("0 %s error" % table.split()[1])
+            subprocess.call(["sync", "/dev/mapper/" + name], stderr=subprocess.DEVNULL)
+            load(table)
+            if closed:
+                lab.unplug("a", disk)
+            self.assertIn(1, lab.changed(snap, disk))
+            snap2 = lab.vol("snapshot", disk)["key"]
+            self.assertIn(1, lab.changed(snap, snap2))
+            self.assertEqual(lab.changed(snap2, disk), set())
+            if not closed:
+                lab.unplug("a", disk)
+
     def test_unreachable_host_is_never_assumed_idle(self):
         lab = self.lab
         disk = lab.create()

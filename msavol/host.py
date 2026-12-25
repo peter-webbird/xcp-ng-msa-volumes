@@ -4,6 +4,7 @@ import fcntl
 import glob
 import json
 import logging
+import mmap
 import os
 import random
 import re
@@ -215,7 +216,8 @@ def _forget(scsi_id):
     """Removes every local device of a volume."""
     mapper = "/dev/mapper/" + scsi_id
     if os.path.exists(mapper):
-        run("/usr/sbin/blockdev", "--flushbufs", mapper)
+        with contextlib.suppress(HostError):  # all paths may be down
+            run("/usr/sbin/blockdev", "--flushbufs", mapper)
         retry(lambda: run("/usr/sbin/multipath", "-f", scsi_id))
         with contextlib.suppress(HostError):
             run("/usr/sbin/multipath", "-w", scsi_id)
@@ -254,17 +256,31 @@ def dm_create(name, device, offset, length):
 
 
 def dm_flush(name):
+    """Raises if the disk lacks anything that is set in memory. If a write fails, the
+    kernel says so only once, maybe to tapdisk, which ignores it. From then on it takes
+    the data for written."""
+    with open(dm_path(name), "rb") as f:
+        memory = f.read()
+    disk = mmap.mmap(-1, len(memory))
     fd = os.open(dm_path(name), os.O_RDWR)
     try:
         os.fsync(fd)
     finally:
         os.close(fd)
+    fd = os.open(dm_path(name), os.O_RDONLY | os.O_DIRECT)
+    try:
+        if os.readv(fd, [disk]) != len(memory):
+            raise HostError("short read from %s" % name)
+    finally:
+        os.close(fd)
+    if int.from_bytes(memory, "little") & ~int.from_bytes(disk, "little"):
+        raise HostError("%s was not written completely" % name)
 
 
 def dm_remove(name):
     if os.path.exists(dm_path(name)):
-        dm_flush(name)
-        run("/usr/sbin/blockdev", "--flushbufs", dm_path(name))
+        with contextlib.suppress(HostError):  # the storage may be away
+            run("/usr/sbin/blockdev", "--flushbufs", dm_path(name))
         retry(lambda: run("/usr/sbin/dmsetup", "remove", name))
 
 
@@ -274,9 +290,9 @@ TAP_CTL = "/usr/sbin/tap-ctl"
 TAPDEV = "/dev/xen/blktap-2/tapdev"
 
 
-def _leave_service_cgroup(pid):
-    """A tapdisk starts inside xapi-storage-script's cgroup, and systemd would
-    kill it, and the VM's disk, when that service restarts."""
+def leave_service_cgroup(pid):
+    """A process starts inside xapi-storage-script's cgroup, and systemd would
+    kill it, for a tapdisk with the VM's disk, when that service restarts."""
     with contextlib.suppress(OSError):
         subprocess.call(["/usr/bin/cgclassify", str(pid)],
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -287,13 +303,13 @@ def _leave_service_cgroup(pid):
             return
         except OSError as e:
             log.debug("cgroup %s: %s", group, e)
-    log.warning("tapdisk %s would not survive a xapi-storage-script restart", pid)
+    log.warning("process %s would not survive a xapi-storage-script restart", pid)
 
 
 def tap_create():
     pid = int(run(TAP_CTL, "spawn"))
     try:
-        _leave_service_cgroup(pid)
+        leave_service_cgroup(pid)
         minor = int(run(TAP_CTL, "allocate").rsplit("tapdev", 1)[1])
         try:
             run(TAP_CTL, "attach", "-p", pid, "-m", minor)

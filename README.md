@@ -221,7 +221,10 @@ it. With the setting, it worked in the lab.
   a record is missing. Records are written before and after each change, in two
   alternating copies on a small volume named `...-meta`.
 - If anything about the change tracking is uncertain (a crash, a host that does not
-  answer), it reports "everything changed". The backup is then larger, never wrong.
+  answer, an outage of the array), it reports "everything changed". The backup is then
+  larger, never wrong.
+- A VM can be stopped while the array is away. The host closes the disk at once, so it
+  writes nothing later, and asks the array every 30 seconds to unmap it.
 - A tracked disk switches to a new change log just before the array's snapshot, which
   pauses it for a moment on its own host. If that is interrupted, the host resumes
   the disk after 10 seconds.

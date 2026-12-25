@@ -243,7 +243,14 @@ class Volumes(api.Volume_skeleton):
 
     def stat(self, dbg, sr, key):
         store = Store(sr)
-        return store.describe(key, store.record(store.meta.load(), key))
+        try:
+            return store.describe(key, store.record(store.meta.load(), key))
+        except (OSError, MetaError):
+            # Without an answer, xapi does not close the disk of a VM that is stopped.
+            st = host.load_json(disk.Disk(store, key).path)
+            if st and "info" in st:
+                return st["info"]
+            raise
 
     @changes
     def create(self, store, name, description, size, sharable):

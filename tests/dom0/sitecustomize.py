@@ -21,7 +21,22 @@ if "MSAVOL_HOST" in os.environ:
     pool.is_master = lambda: HOSTS[NAME]["master"]
     disk.RESUME_AFTER = 3
     array.COPY_POLL = 0.1
+    disk.UNMAP_AFTER = 1
     move.BRIEF, move.TIMEOUT = 1 << 20, 5
+
+    def away(owner, name, error, flag="/outage"):
+        """With the file outage, this fails, as if the array were gone."""
+        real = getattr(owner, name)
+
+        def call(*args, **kwargs):
+            if os.path.exists(LAB + flag):
+                raise error
+            return real(*args, **kwargs)
+        setattr(owner, name, call)
+    for owner, name in ((meta.Meta, "_read"), (meta.Meta, "_write"), (host, "dm_flush")):
+        away(owner, name, OSError(5, "Input/output error"))
+    away(array.Array, "_login", array.ArrayError("no controller reachable"))
+    away(array.Array, "pool_space", array.ArrayError("not yet"), "/no-unmap")
     # tcm_loop adds and removes devices by itself when the array maps a volume,
     # rejects LUN scans, and loses count if the host deletes a device.
     host._scan = lambda lun: None

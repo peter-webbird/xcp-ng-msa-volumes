@@ -23,7 +23,11 @@ class Tapdisk:
 
     def _open_log(self, path):
         if self.log:
-            self.log.close()  # like tapdisk: no msync, no "clean" flag
+            try:
+                self.log.flush()
+            except OSError:
+                pass  # tapdisk only logs it
+            self.log.close()
         self.log = None
         if path:
             fd = os.open(path, os.O_RDWR)
