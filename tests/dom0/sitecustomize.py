@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import socket
 import subprocess
 import time
 import types
@@ -36,6 +37,16 @@ if "MSAVOL_HOST" in os.environ:
     for owner, name in ((meta.Meta, "_read"), (meta.Meta, "_write"), (host, "dm_flush")):
         away(owner, name, OSError(5, "Input/output error"))
     away(array.Array, "_login", array.ArrayError("no controller reachable"))
+    connect = array.Array._open
+
+    def _open(self, address):
+        until = time.time() + self.patience / 2
+        while os.path.exists(LAB + "/no-answer"):  # packets are dropped
+            if time.time() > until:
+                raise socket.timeout("timed out")
+            time.sleep(0.1)
+        connect(self, address)
+    array.Array._open = _open
     away(array.Array, "pool_space", array.ArrayError("not yet"), "/no-unmap")
     # tcm_loop adds and removes devices by itself when the array maps a volume,
     # rejects LUN scans, and loses count if the host deletes a device.

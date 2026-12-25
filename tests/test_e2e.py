@@ -1285,6 +1285,30 @@ class Outages(Case):
         return [n for n, v in self.lab.array_state().items() if not n.endswith("-meta")
                 and any(m.startswith(host) for m in v["maps"])]
 
+    def unmapped(self, host, left):
+        for _ in range(200):
+            if len(self.maps(host)) == left:
+                return
+            time.sleep(0.1)
+        self.fail("still mapped: %s" % self.maps(host))
+
+    def test_vm_stopped_while_only_the_management_is_away(self):
+        """That must not take a minute for each disk and controller."""
+        lab = self.lab
+        disks = [lab.create() for _ in range(3)]
+        left = len(self.maps("b"))
+        for disk in disks:
+            lab.plug("b", disk)
+        open(lab.dir + "/no-answer", "w").close()
+        started = time.time()
+        for disk in disks:
+            lab.unplug("b", disk)
+        self.assertLess(time.time() - started, 40)
+        with open(lab.dir + "/b.log") as f:
+            self.assertIn("already waiting for the array", f.read())
+        os.unlink(lab.dir + "/no-answer")
+        self.unmapped("b", left)
+
     def test_vm_stopped_while_the_array_is_away(self):
         lab = self.lab
         disk, snap = self.tracked()
@@ -1311,11 +1335,7 @@ class Outages(Case):
                 self.assertEqual(self.maps("b"), before)
                 self.assertEqual(guest.read(1), 1)
         os.unlink(lab.dir + "/outage")
-        for _ in range(100):
-            if len(self.maps("b")) < len(before):
-                break
-            time.sleep(0.1)
-        self.assertEqual(len(self.maps("b")), len(before) - 1)
+        self.unmapped("b", len(before) - 1)
         self.assertEqual(lab.changed(snap, disk), Failures.EVERYTHING)
         self.assertEqual(lab.contents(disk, 2, "a"), [0, 1])
 

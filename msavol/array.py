@@ -66,6 +66,7 @@ class Array:
         self.address = None
         self.session = None
         self.conn = None
+        self.patience = 60  # seconds for a connection
         self.used = 0
 
     # -- transport ---------------------------------------------------------
@@ -75,7 +76,7 @@ class Array:
         context = ssl.create_default_context()
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
-        self.conn = http.client.HTTPSConnection(address, timeout=60,
+        self.conn = http.client.HTTPSConnection(address, timeout=self.patience,
                                                 context=context)
         self.conn.connect()
         self.conn.auto_open = 0  # or it would reconnect without this check

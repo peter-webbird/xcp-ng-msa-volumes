@@ -233,7 +233,10 @@ class Disk:
             host.tap_free(st["pid"], st["minor"])
             os.unlink(self.path)
             try:
-                self.meta.load()  # fails at once without storage, the array in minutes
+                self.meta.load()  # fails at once if the storage is away
+                if host.locked("unmap-" + self.store.sr):
+                    raise ArrayError("already waiting for the array")
+                self.store.array.patience = 5  # the VM's shutdown waits for this
                 host.disconnect(self.store.array, st["vol"], st["wwn"])
             except (OSError, MetaError, ArrayError, host.HostError) as e:
                 log.warning("left %s mapped for now: %s", st["vol"], e)
@@ -388,10 +391,10 @@ def _unmap(sr, vol, wwn):
     attaching it again does the same."""
     from msavol.volumes import Store
     while True:
-        time.sleep(UNMAP_AFTER)
         store = Store(sr)
         try:
-            store.array.pool_space()  # without locks, as this can take minutes
+            with host.lock("unmap-" + sr):  # so that others need not try as well
+                store.array.pool_space()  # can take minutes
             with host.lock(vol):
                 if all((host.load_json(path) or {}).get("vol") != vol
                        for path in glob.glob(sr_dir(sr) + "/*.json")):
@@ -399,6 +402,7 @@ def _unmap(sr, vol, wwn):
             return
         except (OSError, ArrayError, host.HostError) as e:
             log.warning("%s is still mapped: %s", vol, e)
+        time.sleep(UNMAP_AFTER)
 
 
 if __name__ == "__main__":
