@@ -864,10 +864,18 @@ class MovesOut(MoveOut):
             self.assertTrue(self.wait(operation)["complete"])
             open("%s/%s" % (lab.dir, problem), "w").close()
             self.refused(error, self.detach, self.XAPI)
+            self.detach(self.XAPI)  # xapi does this to give up
             os.unlink("%s/%s" % (lab.dir, problem))
             self.assertFalse(os.path.exists("%s/a/run/%s/%s.json" % (
                 lab.dir, lab.sr, disk)))
             os.unlink("%s/nbd-%s" % (lab.dir, disk[:8]))
+        # Nor may it succeed if xapi was not asked, as dom0 has read the disk meanwhile.
+        _, operation = self.start(disk)
+        self.assertTrue(self.wait(operation)["complete"])
+        lab.plug("a", disk, "u0_copy")
+        self.refused("lacks", lab.unplug, "a", disk, "u0_copy")
+        self.refused("opened during", self.detach, self.XAPI)
+        os.unlink("%s/nbd-%s" % (lab.dir, disk[:8]))
         self.assertEqual(lab.contents(disk, 1024), expected)
         closed = self.closed().count(disk)
 
