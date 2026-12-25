@@ -21,7 +21,8 @@ lab's VMs were PV), and runs of days.
 | Snapshot, revert, clone, snapshot of a running VM | yes, made by the array |
 | Live migration of a VM between hosts of the pool | yes |
 | Changed block tracking for Xen Orchestra backups and replication | yes |
-| Moving disks to or from another SR, with the VM on or off | yes, no changed block tracking meanwhile |
+| Moving disks to or from another SR while the VM runs | yes, no changed block tracking meanwhile |
+| The same while the VM is off | to this SR: yes. From it: [avoid it for now](#moving-disks-of-a-vm-that-is-off) |
 | Finding an SR that exists already, to connect it to a new pool | yes |
 | High availability, and disks that several VMs share | yes, no changed block tracking for those |
 | The VMs' definitions on the SR, for disaster recovery | yes, by `xe-backup-metadata` |
@@ -168,6 +169,21 @@ block tracking, so switch that off first.
 - In the lab, moves from XOSTOR to this SR paused the VM's writes for 5 to 9 seconds.
 - A copy may take days. The driver only gives up if the other side does not answer at all
   for 10 minutes. Restarting the toolstack of either host does end the move.
+
+### Moving disks of a VM that is off
+
+To this SR from an older driver, this works. **From this SR, avoid it for now**, because of
+a bug in XAPI 26.1.23 that concerns all drivers of this kind (SMAPIv3). The data is copied
+correctly, but XAPI never closes the new disk:
+
+- The VM only starts on the host that made the copy, and the new disk cannot be deleted.
+- Moving it back fails at the end and leaves the VM pointing to a deleted disk. The
+  original is still there, but no longer attached. Attach it to the VM again.
+
+Move the disk while the VM runs instead, or copy it with `xe vdi-copy`, attach the copy and
+delete the original.
+
+### Warm migration
 
 Xen Orchestra's *warm migration* is another way. It needs one more setting, in
 `config.toml` of xo-server, followed by a restart of xo-server:
