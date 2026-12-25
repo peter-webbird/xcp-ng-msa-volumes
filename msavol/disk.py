@@ -224,6 +224,8 @@ class Disk:
             st = host.load_json(self.path)
             if st is None or st["domains"]:
                 return
+            for path in glob.glob(host.dm_path("msavol-%s-*" % self.vdi)):
+                host.dm_remove(os.path.basename(path))  # if that failed before
             host.tap_free(st["pid"], st["minor"])
             os.unlink(self.path)
             try:
@@ -353,11 +355,10 @@ class Disk:
             st = host.load_json(self.path)
             if not st or st["log"] != item:
                 return False
-            with host.dm_hold(self._log_name(item)):
-                if not os.path.exists("/proc/%d" % st["pid"]):
-                    return False  # then what it left in memory may be gone already
-                host.dm_flush(self._log_name(item))
-                return True
+            host.dm_flush(self._log_name(item))
+            # If tapdisk has died, what it left in memory may be gone.
+            with open("/proc/%d/maps" % st["pid"]) as f:
+                return os.path.realpath(self._log_path(item)) in f.read().split()
 
 
 def _watchdog(sr, vdi):
