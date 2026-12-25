@@ -736,9 +736,11 @@ class MoveOut(Case):
         path = "%s/nbd-%s" % (lab.dir, disk[:8])
         other = Other(path, 64 << 20)
         self.uri = "msa://%s/%s" % (lab.sr, disk)
-        os.makedirs(lab.dir + "/storage-dps", exist_ok=True)
-        with open(lab.dir + "/storage-dps/mirror_vbd-1-xvda", "w") as f:
-            json.dump({"sr": lab.sr, "vdi": disk, "vm": "0", "read_write": True}, f)
+        os.makedirs(lab.dir + "/xapi/storage-dps", exist_ok=True)
+        open(lab.dir + "/xapi/storage-dps/mirror_vbd-1-xvda", "w").close()
+        for name in ("send", "recv"):
+            with open("%s/storage_mirrors_%s.json" % (lab.dir, name), "w") as f:
+                json.dump({"%s/%s" % (lab.sr, disk): {}}, f)
         lab.call("a", "Datapath.attach", uri=self.uri, domain=self.XAPI)
         return other, lab.call("a", "Data.mirror", uri=self.uri, domain="1",
                                remote="nbd+unix:///x?socket=" + path)
@@ -856,28 +858,33 @@ class MovesOut(MoveOut):
         self.assertEqual(lab.contents(disk, 1024), expected)
         os.unlink("%s/nbd-%s" % (lab.dir, disk[:8]))
 
-        _, operation = self.start(disk)
-        self.assertTrue(self.wait(operation)["complete"])
-        open(lab.dir + "/no-xapi", "w").close()
-        self.detach(self.XAPI)  # works nevertheless
-        os.unlink(lab.dir + "/no-xapi")
-        self.assertFalse(os.path.exists("%s/a/run/%s/%s.json" % (lab.dir, lab.sr, disk)))
-        os.unlink("%s/nbd-%s" % (lab.dir, disk[:8]))
+        # Xapi must give up the move then, or it deletes the new disk when it restarts.
+        for problem, error in (("no-xapi", "not running"), ("close-fails", "did not close")):
+            _, operation = self.start(disk)
+            self.assertTrue(self.wait(operation)["complete"])
+            open("%s/%s" % (lab.dir, problem), "w").close()
+            self.refused(error, self.detach, self.XAPI)
+            os.unlink("%s/%s" % (lab.dir, problem))
+            self.assertFalse(os.path.exists("%s/a/run/%s/%s.json" % (
+                lab.dir, lab.sr, disk)))
+            os.unlink("%s/nbd-%s" % (lab.dir, disk[:8]))
+        self.assertEqual(lab.contents(disk, 1024), expected)
+        closed = self.closed().count(disk)
 
-        for closed in (False, True):  # should the VM start nevertheless
+        for stopped in (False, True):  # should the VM start nevertheless
             other, operation = self.start(disk)
             other.delay = 1  # 64 MiB, 8 at once, so 8 seconds
             time.sleep(1)
             guest = lab.plug("a", disk)
             guest.write(1, 77)
-            if closed:
+            if stopped:
                 lab.unplug("a", disk)
             self.assertTrue(self.wait(operation)["failed"])
-            if not closed:
+            if not stopped:
                 lab.unplug("a", disk)
             self.detach(self.XAPI)
             os.unlink("%s/nbd-%s" % (lab.dir, disk[:8]))
-        self.assertEqual(self.closed().count(disk), 1)
+        self.assertEqual(self.closed().count(disk), closed)
 
     def test_given_up(self):
         lab = self.lab

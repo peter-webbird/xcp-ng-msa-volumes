@@ -9,7 +9,7 @@ from xmlrpc.client import ServerProxy
 
 log = logging.getLogger("msavol")
 PLUGIN = "msavol"
-DATAPATHS = "/var/run/nonpersistent/xapi/storage-dps"  # where XAPI keeps what it attached
+XAPI = "/var/run/nonpersistent"  # where it keeps what it attached and moves
 TIMEOUT = 600  # seconds for another host to close a disk
 
 
@@ -80,23 +80,19 @@ def _storage(method, **args):
 
 
 def close_moved(sr, vdi, domain):
-    """Before the detach that ends the move of a disk whose VM is off. XAPI 26.1.23 only
-    closes the new disk when the old one is deactivated, and here it leaves that out. If
-    it has closed the new disk already, it has forgotten the move, and this does nothing.
-    An error must not stop the detach, as the copy is complete."""
-    try:
-        for dp in os.listdir(DATAPATHS):
-            if "u0_" + dp.replace("-", "_") == domain:  # as XAPI names dom0's domains
-                with open("%s/%s" % (DATAPATHS, dp)) as f:
-                    at = json.load(f)
-                if (at["sr"], at["vdi"]) == (sr, vdi):
-                    _storage("VDI.deactivate", dbg=PLUGIN, dp=dp, sr=sr, vdi=vdi,
-                             vm=at["vm"])
-                    log.info("%s was moved, and XAPI asked to close the new disk", vdi)
-                    return
-        raise RuntimeError("XAPI has no datapath for %s" % domain)
-    except Exception as e:
-        log.error("%s was moved, but the new disk may still be open: %s", vdi, e)
+    """At the detach that ends the move of a disk whose VM is off. XAPI 26.1.23 only closes
+    the new disk when the old one is deactivated, and here it leaves that out. Then it
+    keeps the move on record, and deletes the new disk when it starts the next time. If it
+    has closed the new disk already, this does nothing. An error here makes XAPI give up
+    the move, while the old disk still exists."""
+    for dp in os.listdir(XAPI + "/xapi/storage-dps"):
+        if "u0_" + dp.replace("-", "_") == domain:  # as XAPI names dom0's domains
+            _storage("VDI.deactivate", dbg=PLUGIN, dp=dp, sr=sr, vdi=vdi, vm="0")
+    for name in ("send", "recv"):  # XAPI does not report if it failed
+        with open("%s/storage_mirrors_%s.json" % (XAPI, name)) as f:
+            if "%s/%s" % (sr, vdi) in json.load(f):
+                raise RuntimeError("XAPI did not close the new disk of %s" % vdi)
+    log.info("%s was moved, and XAPI has closed the new disk", vdi)
 
 
 def ask_hosts(function, *args):

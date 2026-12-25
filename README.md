@@ -176,14 +176,18 @@ To this SR from an older driver, this works. **From this SR, avoid it until the 
 confirmed the workaround below.** It is for a bug in XAPI 26.1.23 that concerns all drivers
 of this kind (SMAPIv3). The data is copied correctly, but XAPI never closes the new disk:
 
-- The VM only starts on the host that made the copy, and the new disk cannot be deleted.
+- **The next time the toolstack of the host that made the copy restarts, XAPI takes the
+  move for unfinished and deletes the new disk.** The original is gone by then, so the data
+  is lost.
+- The VM only starts on that host, and the new disk cannot be deleted.
 - Moving it back fails at the end and leaves the VM pointing to a deleted disk. The
   original is still there, but no longer attached. Attach it to the VM again.
 
-So when XAPI detaches the old disk, the driver asks it to close the new one. That is an
-internal call of XAPI, which an update may change. If it fails, the move still succeeds,
-and SMlog says `the new disk may still be open`. Once XAPI closes the disk by itself, the
-extra call does nothing, and `pool.close_moved()` can go.
+So when XAPI detaches the old disk, the driver asks it to close the new one, then checks
+that XAPI has the move no longer on record. If not, the move fails, and the original stays
+as it was. Both use internals of XAPI, which an update may change; moves with the VM off
+then fail. XAPI's own fix (xapi-project/xen-api#7334) was in no release in December 2026.
+Once XCP-ng has it, `pool.close_moved()` can go.
 
 Until then, move the disk while the VM runs, or copy it with `xe vdi-copy`, attach the copy
 and delete the original.

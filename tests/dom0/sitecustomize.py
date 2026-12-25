@@ -58,19 +58,23 @@ if "MSAVOL_HOST" in os.environ:
     pool._session = session
 
     def storage(method, dbg, dp, sr, vdi, vm):
-        """XAPI's VDI.deactivate: calls the driver, then closes the new disk."""
+        """XAPI's VDI.deactivate: calls the driver, then closes the new disk, and
+        forgets the move. With the file close-fails, that fails, and XAPI hides it."""
         session()
         assert method == "VDI.deactivate"
         subprocess.run(
             [LAB + "/root/usr/libexec/xapi-storage-script/datapath/msa/Datapath.deactivate",
              "--json"], input=json.dumps({
                  "dbg": dbg, "uri": "msa://%s/%s" % (sr, vdi),
-                 "domain": "u0_" + dp.replace("-", "_") if vm == "0" else vm}),
+                 "domain": "u0_" + dp.replace("-", "_")}),
             env=os.environ, check=True, stdout=subprocess.PIPE, universal_newlines=True)
         with open(LAB + "/closed", "a") as f:
             f.write(vdi + "\n")
+        for name in ("send", "recv"):
+            if name == "send" or not os.path.exists(LAB + "/close-fails"):
+                host.save_json("%s/storage_mirrors_%s.json" % (LAB, name), {})
     pool._storage = storage
-    pool.DATAPATHS = LAB + "/storage-dps"
+    pool.XAPI = LAB
 
     # MSAVOL_CRASH=<Array or Meta method>: die right after it.
     # MSAVOL_CRASH=no-<Array method>: the array refuses it.

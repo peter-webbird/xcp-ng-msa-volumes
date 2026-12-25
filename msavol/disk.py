@@ -173,9 +173,12 @@ class Disk:
 
     def detach(self, domain):
         move = self.move.load()
+        self._detach(domain)
         # In a live move, XAPI does this while the VM still writes, so before it finishes.
         if domain.startswith("u0_") and move and move["finished"] and not move["failed"]:
             pool.close_moved(self.store.sr, self.vdi, domain)  # calls deactivate()
+
+    def _detach(self, domain):
         with host.lock(self.vdi):
             st = host.load_json(self.path)
             if st is None:
