@@ -271,6 +271,7 @@ class Move:
             if not self.running():
                 raise host.HostError("cannot receive %s, see SMlog" % self.vdi)
             time.sleep(0.05)
+        host.leave_service_cgroup(self.load()["pid"])  # see Receiver.run()
         return self.socket + ".fd"
 
     def received(self):
@@ -285,20 +286,25 @@ class Move:
         return st["base"], alive and st["closed"] and not st["failed"]
 
 
+def receiving(sr, domain):
+    """The disks that are being received as that domain."""
+    found = []
+    for name in os.listdir("%s/%s" % (host.RUN, sr)):
+        if name.endswith(".move"):
+            move = Move(sr, name[:-5])
+            disk = host.load_json(move.path[:-5] + ".json")
+            if disk and domain in disk["domains"] and \
+                    (move.load() or {}).get("kind") == "receive":
+                found.append(move.vdi)
+    return found
+
+
 def receiver(sr, domain):
     """The socket for the base of a disk that is being received, if domain is one."""
-    found = []
-    if domain.startswith("CP"):
-        for name in os.listdir("%s/%s" % (host.RUN, sr)):
-            if name.endswith(".move"):
-                move = Move(sr, name[:-5])
-                disk = host.load_json(move.path[:-5] + ".json")
-                if disk and "MIR" + domain[2:] in disk["domains"] and \
-                        move.load()["kind"] == "receive":
-                    found.append(move.socket + ".nbd")
+    found = receiving(sr, "MIR" + domain[2:]) if domain.startswith("CP") else []
     if len(found) > 1:
         raise host.HostError("several disks are being received as %s" % domain)
-    return found[0] if found else None
+    return Move(sr, found[0]).socket + ".nbd" if found else None
 
 
 class Sender:
@@ -410,6 +416,11 @@ class Receiver:
         # Sectors that the VM has written, by MiB: an integer with a bit for each
         self.written = {}
         self.full = (1 << MIB // SECTOR) - 1
+        self.failed = threading.Event()
+
+    def _fail(self):
+        self.move.update(failed=True)
+        self.failed.set()
 
     def _pieces(self, offset, length):
         """(MiB, first sector in it, sectors) for a part of the disk"""
@@ -459,7 +470,7 @@ class Receiver:
             if os.pwrite(device, data, offset) != len(data):
                 raise host.HostError("short write")
         except Exception:
-            self.move.update(failed=True)
+            self._fail()
             raise
 
     def use_base(self, vdi):
@@ -488,7 +499,7 @@ class Receiver:
                         self._write(device, start, buf[:length])
                 self.device = device
             except Exception:
-                self.move.update(failed=True)
+                self._fail()
                 raise
             finally:
                 self.switching = False
@@ -505,8 +516,13 @@ class Receiver:
         threading.Thread(target=self._accept, daemon=True, args=(
             sockets[0], self._passed, lambda name: self.move.update(closed=False),
             self.write_vm, lambda: self.move.update(closed=True), True)).start()
-        self._accept(sockets[1], lambda conn: conn, self.use_base, self.write_base,
-                     lambda: None, False)
+        threading.Thread(target=self._accept, daemon=True, args=(
+            sockets[1], lambda conn: conn, self.use_base, self.write_base,
+            lambda: None, False)).start()
+        # Xapi closes the disks of a failed move, but tries that only once, which fails if
+        # it is just being restarted here. This process outlives that.
+        self.failed.wait()
+        self.disk.background("give_up", self.move.vdi)
 
     def _accept(self, sock, *args):
         while True:
@@ -520,7 +536,7 @@ class Receiver:
         except Exception as e:
             log.info("%s: a connection ended: %s", self.move.vdi, e)
             if vital:  # the VM's tapdisk just goes on without it
-                self.move.update(failed=True)
+                self._fail()
 
     @staticmethod
     def _passed(conn):

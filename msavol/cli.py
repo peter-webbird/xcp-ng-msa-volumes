@@ -71,7 +71,7 @@ class Datapath(datapath.Datapath_skeleton):
         pass
 
     def import_activate(self, dbg, uri, domain):
-        return _disk(uri).import_activate()
+        return _disk(uri).import_activate(domain)
 
 
 class Data(datapath.Data_skeleton):

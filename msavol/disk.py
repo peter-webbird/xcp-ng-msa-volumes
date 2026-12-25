@@ -14,7 +14,7 @@ import time
 from msavol import host, pool
 from msavol.array import ArrayError
 from msavol.meta import Meta, MetaError
-from msavol.move import Move, receiver
+from msavol.move import Move, receiver, receiving
 
 log = logging.getLogger("msavol")
 
@@ -258,7 +258,7 @@ class Disk:
                 host.disconnect(self.store.array, st["vol"], st["wwn"])
             except (OSError, MetaError, ArrayError, host.HostError) as e:
                 log.warning("left %s mapped for now: %s", st["vol"], e)
-                p = self._background("unmap", st["vol"], st["wwn"])
+                p = self.background("unmap", st["vol"], st["wwn"])
                 host.leave_service_cgroup(p.pid)
 
     # -- moving to and from other SRs, see move.py ---------------------------
@@ -311,11 +311,23 @@ class Disk:
         if st["kind"] == "send" and st["complete"]:
             host.save_json(self.move.path, st)  # for reopened(), if the VM reboots
 
-    def import_activate(self):
+    def import_activate(self, domain):
         """Volume.compose will be called for this disk. Until then it is incomplete."""
         self.state()
+        for vdi in receiving(self.store.sr, domain):  # left by an earlier try
+            if vdi != self.vdi:
+                Disk(self.store, vdi).give_up()
         pool.on_master("Volumes", "receive", self.store.sr, [self.vdi])
         return self.move.listen()
+
+    def give_up(self):
+        """Closes a disk whose move to here has failed, and its base."""
+        move = self.move.load()
+        self.move.stop()
+        for domain in (host.load_json(self.path) or {"domains": []})["domains"]:
+            self.detach(domain)
+        if move and move["base"]:  # xapi may have it open as well
+            Disk(self.store, move["base"]).give_up()
 
     # -- called by the pool master through the XAPI plugin -------------------
 
@@ -357,13 +369,13 @@ class Disk:
         if not st["paused"]:
             st["paused"] = True
             host.save_json(self.path, st)
-            self._background("resume", self.vdi)
+            self.background("resume", self.vdi)
         host.tap_pause(st["pid"], st["minor"])  # harmless if it already is
         host.tap_unpause(st["pid"], st["minor"], log_path)
         st.update(changes, paused=False)
         host.save_json(self.path, st)
 
-    def _background(self, task, *args):
+    def background(self, task, *args):
         return subprocess.Popen(
             [sys.executable, "-m", "msavol.disk", task, self.store.sr] + list(args),
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -423,7 +435,14 @@ def _unmap(sr, vol, wwn):
         time.sleep(UNMAP_AFTER)
 
 
+def _give_up(sr, vdi):
+    from msavol.volumes import Store
+    log.warning("%s: the move to here has failed, closing it", vdi)
+    Disk(Store(sr), vdi).give_up()
+
+
 if __name__ == "__main__":
     import xapi.storage.log  # noqa: F401  (sends logging to SMlog)
     from msavol import disk
-    {"resume": disk._watchdog, "unmap": disk._unmap}[sys.argv[1]](*sys.argv[2:])
+    {"resume": disk._watchdog, "unmap": disk._unmap,
+     "give_up": disk._give_up}[sys.argv[1]](*sys.argv[2:])

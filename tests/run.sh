@@ -11,7 +11,8 @@ start() { # name, command...
 }
 PYTHONPATH="..:$XAPI_STORAGE_LIB" start unit python3 -W ignore::ResourceWarning -m unittest -v test_unit
 for case in Lifecycle ExistingSRs SharedDisks ChangedBlocks Failures Races \
-        Growth CloneGrowth CopyRaces MovesOut BrokenMovesOut MovesIn BrokenMovesIn Outages LateUnmap; do
+        Growth CloneGrowth CopyRaces MovesOut BrokenMovesOut MovesIn BrokenMovesIn ForgottenMovesIn \
+        Outages LateUnmap; do
     start "$case" python3 -W ignore::ResourceWarning -m unittest -v "test_e2e.$case"
 done
 wait

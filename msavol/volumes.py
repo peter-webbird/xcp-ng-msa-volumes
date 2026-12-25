@@ -278,6 +278,8 @@ class Volumes(api.Volume_skeleton):
             store.switch_log(doc, key, None)
         store._forget_snapshot(doc, key)
         store.meta.commit(doc)
+        if rec["incoming"]:  # a host may still have it open, see Receiver.run()
+            pool.ask_hosts("give_up", store.sr, key)
         store.collect(doc)
 
     @changes

@@ -1107,6 +1107,50 @@ class BrokenMovesIn(MoveIn):
             self.assertEqual(set(lab.array_state()), volumes)
 
 
+class ForgottenMovesIn(MoveIn):
+    number = 17
+
+    def closed(self, *disks):
+        deadline = time.time() + 10
+        while [d for d in disks if os.path.exists("%s/b/run/%s/%s.json" % (
+                self.lab.dir, self.lab.sr, d))]:
+            self.assertLess(time.time(), deadline)
+            time.sleep(0.1)
+
+    def test_xapi_does_not_close_the_disks(self):
+        lab = self.lab
+        volumes = set(lab.array_state())
+        disks, pids = [], []
+
+        def begin():
+            leaf, base, dummy, vm = self.start()
+            copier = self.copier(base)
+            copier.write(0, bytes(4096))
+            copier.settle()
+            disks.extend([dummy, leaf, base])
+            pids.extend(lab.disk_state("b", d)["pid"] for d in (leaf, base))
+            return leaf, base, vm, copier
+        leaf, base, vm, copier = begin()
+        vm.sock.close()
+        self.closed(leaf, base)
+        # If the connection ends well, only xapi could know whether the move goes on.
+        leaf, base, vm, copier = begin()
+        vm.sock.sendall(self.bye)
+        vm.sock.close()
+        new, new_base, vm, copier = begin()  # it uses the same names again
+        self.closed(leaf, base)
+        copier.write(4096, bytes(4096))
+        copier.settle()
+        vm.write(0, bytes(512))
+        vm.settle()
+        lab.vol("destroy", new)
+        self.closed(new, new_base)
+        self.assertFalse([p for p in pids if os.path.exists("/proc/%d" % p)])
+        for disk in disks:
+            lab.vol("destroy", disk)
+        self.assertEqual(set(lab.array_state()), volumes)
+
+
 class LateUnmap(MoveIn):
     number = 16
 

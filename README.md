@@ -171,6 +171,8 @@ block tracking, so switch that off first.
 - **To this SR from an older driver (LVM, NFS):** the driver receives what the VM writes
   and what XAPI copies at the same time, straight into the new disk. A disk that did not
   arrive completely cannot be started; delete it, the original is still there.
+  XAPI leaves such disks open if the toolstack restarted meanwhile. The driver then closes
+  them itself.
 - In the lab, moves from XOSTOR to this SR paused the VM's writes for 5 to 9 seconds.
 - A copy may take days. The driver only gives up if the other side does not answer at all
   for 10 minutes. Restarting the toolstack of either host does end the move.
