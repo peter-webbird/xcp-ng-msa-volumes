@@ -89,7 +89,7 @@ def before_migration(vm_uuid):
     try:
         x, srs = session.xenapi, set()
         vm = x.VM.get_by_uuid(vm_uuid)
-        moving = "migrate_send" in x.VM.get_current_operations(vm).values()
+        tasks = set(x.VM.get_current_operations(vm))
         target = x.VM.get_scheduled_to_be_resident_on(vm)
         if target == "OpaqueRef:NULL":
             target = x.VM.get_resident_on(vm)
@@ -98,8 +98,8 @@ def before_migration(vm_uuid):
             if vdi == "OpaqueRef:NULL" or x.SR.get_type(x.VDI.get_SR(vdi)) != "msa-vol":
                 continue
             sr = x.SR.get_uuid(x.VDI.get_SR(vdi))
-            move = Move(sr, x.VDI.get_location(vdi)).load() if moving else None
-            if not (move and move["kind"] == "send" and move["complete"]):  # it stays
+            move = Move(sr, x.VDI.get_location(vdi)).load()
+            if not (move and move["complete"] and tasks & set(move["tasks"])):  # it stays
                 srs.add(sr)
     finally:
         session.xenapi.session.logout()

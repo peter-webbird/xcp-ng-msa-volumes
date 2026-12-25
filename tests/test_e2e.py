@@ -1331,8 +1331,8 @@ class Outages(Case):
         # A disk that has been moved to another SR does not need this one any more.
         state = "%s/a/run/%s/%s.move" % (lab.dir, lab.sr, disk)
         with open(state, "w") as f:
-            json.dump({"kind": "send", "complete": True}, f)
-        for task, code in (("pool-1", 2), ("task-1", 0)):
+            json.dump({"complete": True, "tasks": ["task-1"]}, f)
+        for task, code in (("task-2", 2), ("task-1", 0)):
             open("%s/%s" % (lab.dir, task), "w").close()
             self.assertEqual(hook(vm)[0], code)
             os.unlink("%s/%s" % (lab.dir, task))
