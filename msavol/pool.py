@@ -51,18 +51,37 @@ def secret(uuid):
         session.xenapi.session.logout()
 
 
-def migrations(vdi):
-    """XAPI's tasks that are moving a VM with this disk to other storage."""
+def migrations(vdi, kinds=("migrate_send",)):
+    """XAPI's tasks that are moving a VM with this disk, by default to other storage."""
     session = _session()
     try:
         x, found = session.xenapi, []
         for rec in x.VDI.get_all_records_where('field "location" = "%s"' % vdi).values():
             for vbd in rec["VBDs"]:
                 operations = x.VM.get_current_operations(x.VBD.get_VM(vbd))
-                found += [t for t, name in operations.items() if name == "migrate_send"]
+                found += [t for t, name in operations.items() if name in kinds]
         return found
     finally:
         session.xenapi.session.logout()
+
+
+def before_migration(vm_uuid):
+    """What is wrong if the target of a live migration cannot reach the array."""
+    session = _session()
+    try:
+        x, srs = session.xenapi, set()
+        vm = x.VM.get_by_uuid(vm_uuid)
+        target = x.VM.get_scheduled_to_be_resident_on(vm)
+        if target == "OpaqueRef:NULL":
+            target = x.VM.get_resident_on(vm)
+        for vbd in x.VM.get_VBDs(vm):
+            vdi = x.VBD.get_VDI(vbd)
+            if vdi != "OpaqueRef:NULL":
+                srs.add(x.VDI.get_SR(vdi))
+        srs = [x.SR.get_uuid(sr) for sr in srs if x.SR.get_type(sr) == "msa-vol"]
+    finally:
+        session.xenapi.session.logout()
+    return next(filter(None, (_call(target, "answers", [sr]) for sr in srs)), None)
 
 
 def _storage(method, **args):

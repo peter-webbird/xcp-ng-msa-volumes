@@ -10,6 +10,7 @@ import threading
 import time
 import unittest
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 from lab import Lab, PluginError
 from msavol import move
@@ -1308,6 +1309,35 @@ class Outages(Case):
             self.assertIn("already waiting for the array", f.read())
         os.unlink(lab.dir + "/no-answer")
         self.unmapped("b", left)
+
+    def test_live_migration_while_the_management_is_away(self):
+        """The target opens the disks when the VM has stopped on the source for good."""
+        lab = self.lab
+
+        def hook(vm):
+            p = subprocess.run([lab.dir + "/root/etc/xapi.d/vm-pre-migrate/50-msavol",
+                                "-vmuuid", vm, "-reason", "source"], env=lab.env("a"),
+                               stdout=subprocess.PIPE, universal_newlines=True)
+            return p.returncode, p.stdout
+        vm = "b OpaqueRef:NULL other %s" % lab.sr
+        self.assertEqual(hook(vm), (0, ""))
+        disk = lab.create()
+        open(lab.dir + "/no-login", "w").close()
+        code, text = hook(vm)
+        self.assertEqual(code, 2)
+        self.assertIn("no controller reachable", text)
+        self.assertEqual(hook("b other"), (0, ""))
+        self.assertEqual(hook("nowhere " + lab.sr)[0], 1)
+        self.refused("no controller reachable", lab.plug, "b", disk)
+        open(lab.dir + "/task-1", "w").close()  # now a migration is under way
+        with ThreadPoolExecutor(1) as executor:
+            plugged = executor.submit(lab.plug, "b", disk)
+            time.sleep(4)
+            self.assertFalse(plugged.done())
+            os.unlink(lab.dir + "/no-login")
+            self.assertEqual(plugged.result().read(0), 0)
+        os.unlink(lab.dir + "/task-1")
+        lab.unplug("b", disk)
 
     def test_vm_stopped_while_the_array_is_away(self):
         lab = self.lab

@@ -30,8 +30,11 @@ lab's VMs were PV), and runs of days.
 
 Things to know before choosing it:
 
-- **Starting a VM, taking a snapshot and creating a disk need the array's
-  management network.** Running VMs do not.
+- **Starting or rebooting a VM, taking a snapshot and creating a disk need the array's
+  management network.** Running VMs do not. A live migration needs it too. The driver
+  checks that before one begins, and stops it if the target host gets no answer; the VM
+  runs on. If the management goes away during the migration, the VM is paused until it
+  is back.
 - The array allows 512 snapshots with the extended licence, and 1023 volumes per
   host. Clones count as snapshots.
 - The array cannot grow clones, which includes a disk that was reverted to a snapshot.
@@ -184,8 +187,9 @@ original after a move that failed.
 
 - If a move fails, SMlog on the host that made the copy says `the move of ... is given up`
   and why. XAPI may show another reason. A useless copy can stay on the other SR; delete it.
-- The move also fails if something else reads the disk before all disks of the VM are
-  moved, such as `xe vdi-copy`. Do not attach the disk to another VM meanwhile.
+- Until all disks of the VM are moved, do not copy one of them with `xe vdi-copy`, and do
+  not attach it to another VM. The move then fails at the end. If that happens on another
+  host, XAPI also leaves the VM without the disk; the original is intact, attach it again.
 - The closing and the check use internals of XAPI, which an update may change; moves with
   the VM off then fail. XAPI's own fix (xapi-project/xen-api#7334) was in no release in
   December 2026. Once XCP-ng has it, `pool.close_moved()` can go.

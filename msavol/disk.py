@@ -96,7 +96,7 @@ class Disk:
                     raise host.HostError("this snapshot's data was destroyed")
                 array = self.store.array
                 with host.lock(rec["vol"]):  # see _unmap()
-                    device = host.connect(array, rec["vol"], rec["wwn"])
+                    device = self._connect(rec)
                     try:
                         pid, minor = host.tap_create()
                     except Exception:
@@ -118,6 +118,18 @@ class Disk:
             ["BlockDevice", {"path": tapdev}],
             ["Nbd", {"uri": "nbd:unix:%s:exportname=%s" % (nbd, self.vdi)}],
         ]
+
+    def _connect(self, rec):
+        """In a live migration, the VM is stopped by now and cannot go back to the other
+        host. So wait for the array then, instead of failing."""
+        while True:
+            try:
+                return host.connect(self.store.array, rec["vol"], rec["wwn"])
+            except ArrayError as e:
+                if not pool.migrations(self.vdi, ("pool_migrate", "migrate_send")):
+                    raise
+                log.error("%s: the VM waits for the array: %s", self.vdi, e)
+                time.sleep(5)
 
     def activate(self, domain):
         with host.lock(self.vdi):

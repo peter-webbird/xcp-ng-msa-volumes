@@ -6,6 +6,7 @@ import XenAPIPlugin
 import xapi.storage.log  # noqa: F401  (sends logging to SMlog)
 from xapi.storage.api.v5.volume import Sr_not_attached
 
+from msavol.array import ArrayError
 from msavol.disk import Disk
 from msavol.volumes import SRs, Store, Volumes
 
@@ -21,6 +22,15 @@ def _on_disk(method):
     return call
 
 
+def answers(session, args):
+    """None if the array's management answers this host, else what is wrong."""
+    try:
+        Store(*json.loads(args["args"])).array.pool_space()
+        return json.dumps(None)
+    except ArrayError as e:
+        return json.dumps(str(e))
+
+
 def volume(session, args):
     group, method, sr, *rest = json.loads(args["args"])
     target = {"SRs": SRs, "Volumes": Volumes}[group]()
@@ -30,4 +40,5 @@ def volume(session, args):
 if __name__ == "__main__":
     XenAPIPlugin.dispatch({"switch": _on_disk("switch"),
                            "attached": _on_disk("attached"),
-                           "flush_log": _on_disk("flush_log"), "volume": volume})
+                           "flush_log": _on_disk("flush_log"),
+                           "answers": answers, "volume": volume})

@@ -62,8 +62,8 @@ def lock(name):
 def locked(name):
     """Whether a process on this host holds that lock."""
     with open("%s/locks/%s" % (RUN, name), "a") as f:
-        try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:  # shared, as several may ask at once
+            fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
             return True
     return False
@@ -232,7 +232,9 @@ def disconnect(array, name, wwn):
     """Removes every local trace of a volume, then its mapping."""
     with lock("lun"):
         _forget("3" + wwn)
-        mine = array.known_initiators(initiators())
+    # Without the lock, as each disk of a VM would wait here if the array is away.
+    mine = array.known_initiators(initiators())
+    with lock("lun"):
         current = array.visible(mine).get(name)
         if current:
             _unmap(array, name, current, mine)

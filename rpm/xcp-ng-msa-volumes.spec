@@ -21,6 +21,7 @@ sh %{srcdir}/install.sh %{buildroot} /usr/lib/python3.6/site-packages
 %files
 /usr/lib/python3.6/site-packages/msavol
 /etc/xapi.d/plugins/msavol
+/etc/xapi.d/vm-pre-migrate/50-msavol
 /usr/libexec/xapi-storage-script/msavol-plugin
 /usr/libexec/xapi-storage-script/volume/org.xen.xapi.storage.msa-vol
 /usr/libexec/xapi-storage-script/datapath/msa

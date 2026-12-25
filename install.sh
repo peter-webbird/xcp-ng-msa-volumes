@@ -10,6 +10,8 @@ script=/usr/libexec/xapi-storage-script
 install -d "$root$lib/msavol" "$root/etc/xapi.d/plugins" "$root$script"
 install -m 644 msavol/*.py "$root$lib/msavol/"
 install -m 755 plugin/msavol "$root/etc/xapi.d/plugins/msavol"
+install -d "$root/etc/xapi.d/vm-pre-migrate"
+install -m 755 plugin/msavol-pre-migrate "$root/etc/xapi.d/vm-pre-migrate/50-msavol"
 install -m 755 plugin/msavol-plugin "$root$script/msavol-plugin"
 
 link() { # directory, methods...
