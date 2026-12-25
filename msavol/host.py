@@ -229,6 +229,12 @@ def _forget(scsi_id):
             _drop(disk)
 
 
+def has_device(wwn):
+    """Whether this host still knows a volume. Does not ask the device itself."""
+    return os.path.exists("/dev/mapper/3" + wwn) or any(
+        _scanned_identity(disk) == "3" + wwn for _, disk in _disks())
+
+
 def disconnect(array, name, wwn):
     """Removes every local trace of a volume, then its mapping."""
     with lock("lun"):

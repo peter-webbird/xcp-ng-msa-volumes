@@ -95,7 +95,7 @@ class Disk:
                 if rec["nodata"]:
                     raise host.HostError("this snapshot's data was destroyed")
                 array = self.store.array
-                with host.lock(rec["vol"]):  # see _unmap()
+                with host.lock(rec["vol"]):  # see _disconnect()
                     device = self._connect(rec)
                     try:
                         pid, minor = host.tap_create()
@@ -335,7 +335,13 @@ class Disk:
         """Closes a disk whose move to here has failed, and its base. Returns whether it
         did: not if something else has the disk open."""
         st = host.load_json(self.path)
-        if not st or not all(d.startswith(("MIR", "CP", "move-")) for d in st["domains"]):
+        if not st:
+            rec = self.meta.load()["vdis"].get(self.vdi)
+            if rec and rec["vol"] and host.has_device(rec["wwn"]):
+                log.warning("%s: an attach was interrupted", self.vdi)
+                _disconnect(self.store, rec["vol"], rec["wwn"])
+            return False
+        if not all(d.startswith(("MIR", "CP", "move-")) for d in st["domains"]):
             return False
         bases, move = [], self.move.load()
         if move and not move["base"]:  # xapi may have opened it, but not connected yet
@@ -433,20 +439,24 @@ def _watchdog(sr, vdi):
         time.sleep(10)
 
 
+def _disconnect(store, vol, wwn):
+    """Unless a disk has it open: maybe another one than before, see Store.swap()."""
+    with host.lock(vol):
+        if all((host.load_json(path) or {}).get("vol") != vol
+               for path in glob.glob(sr_dir(store.sr) + "/*.json")):
+            host.disconnect(store.array, vol, wwn)
+
+
 def _unmap(sr, vol, wwn):
     """Removes the devices and the mapping of a detached volume, once the array answers.
-    Another disk may have it by then, see Store.swap(). Ends if the SR is detached:
-    attaching it again does the same."""
+    Ends if the SR is detached: attaching it again does the same."""
     from msavol.volumes import Store
     while True:
         store = Store(sr)
         try:
             with host.lock("unmap-" + sr):  # so that others need not try as well
                 store.array.pool_space()  # can take minutes
-            with host.lock(vol):
-                if all((host.load_json(path) or {}).get("vol") != vol
-                       for path in glob.glob(sr_dir(sr) + "/*.json")):
-                    host.disconnect(store.array, vol, wwn)
+            _disconnect(store, vol, wwn)
             return
         except (OSError, ArrayError, host.HostError) as e:
             log.warning("%s is still mapped: %s", vol, e)

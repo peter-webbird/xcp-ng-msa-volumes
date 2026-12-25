@@ -1194,6 +1194,14 @@ class BarelyBegunMovesIn(MoveIn):
         self.closed(lone)
         self.assertEqual(lab.disk_state("b", copy)["domains"], ["CP456def"])
         self.call("detach", copy, "CP456def")
+        half = lab.create()  # the toolstack restart killed the attach
+        self.assertRaises(PluginError, lab.call, "b", "Datapath.attach", crash="map",
+                          domain="MIR789abc", uri="msa://%s/%s" % (lab.sr, half))
+        vol = lab.document()["vdis"][half]["vol"]
+        self.assertTrue(lab.array_state()[vol]["maps"])
+        lab.vol("destroy", half)
+        with open(lab.dir + "/b.log") as f:
+            self.assertRegex(f.read(), "array: unmap/volume/.*/" + vol)
         used = lab.create()
         lab.plug("b", used)
         lab.vol("destroy", used)  # only a move's disks are closed
