@@ -6,12 +6,13 @@ so a snapshot costs only the blocks that change afterwards. There is no LVM, no
 VHD chain and no coalescing, and it installs beside the stock drivers without
 changing them.
 
-**Status: prototype.** On 25 December 2026 it passed two rounds of [lab tests](#lab) on
+**Status: prototype.** On 26 December 2026 it passed the last of its [lab tests](#lab) on two
 real XCP-ng 8.3 hosts with a simulated array, over iSCSI with one and two paths. That
-includes Xen Orchestra's backup, replication, restore and warm migration. Its array
+includes Xen Orchestra's backup, replication, restore and warm migration, outages, host
+crashes, toolstack restarts and a full pool. Its array
 commands work on a real MSA 2060 (firmware IN210P003). The two have never been used
-together. **Not tested yet:** real hosts with a real MSA, Fibre Channel, HVM VMs (the
-lab's VMs were PV), and runs of days.
+together. **Not tested yet:** real hosts with a real MSA, Fibre Channel, three
+hosts, HVM VMs such as Windows (the lab's were PV), and runs of days.
 
 ## What works
 
@@ -75,6 +76,9 @@ on every host of the pool:
 
     yum install ./xcp-ng-msa-volumes-0.1-1.noarch.rpm
     xe-toolstack-restart
+
+If the pool also uses XOSTOR, do not restart the toolstack while snapshots, backups or moves
+run or have just ended: in the lab, XOSTOR once lost a VM's recent data that way.
 
 On the array, create a user with the *standard* role for this driver, and enable
 overcommit on the pool. Then, once per pool:
