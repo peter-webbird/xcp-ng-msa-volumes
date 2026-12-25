@@ -301,10 +301,13 @@ class Disk:
         if st["kind"] == "receive":
             base, complete = self.move.received()
             if base:
+                base = Disk(self.store, base)
                 if complete:
                     pool.on_master("Volumes", "received", self.store.sr,
-                                   [self.vdi, base])
-                Disk(self.store, base).detach("move-" + self.vdi)
+                                   [self.vdi, base.vdi])
+                    base.detach("move-" + self.vdi)
+                else:
+                    base.close()
         else:
             self._stop_sending()
         self.move.forget()
@@ -314,20 +317,25 @@ class Disk:
     def import_activate(self, domain):
         """Volume.compose will be called for this disk. Until then it is incomplete."""
         self.state()
-        for vdi in receiving(self.store.sr, domain):  # left by an earlier try
-            if vdi != self.vdi:
-                Disk(self.store, vdi).give_up()
+        for vdi in receiving(self.store.sr, domain):
+            other = Disk(self.store, vdi)
+            # Left by an earlier try? But XAPI's short names are now and then the same for
+            # two disks of a VM, which it moves at the same time. receiver() refuses that.
+            if vdi != self.vdi and other.move.over():
+                other.give_up()
         pool.on_master("Volumes", "receive", self.store.sr, [self.vdi])
         return self.move.listen()
 
+    def close(self):
+        """Closes a useless disk, whoever has it open."""
+        st = host.load_json(self.path) or {"domains": []}
+        for domain in st["domains"] or [""]:  # none if a detach was interrupted
+            self.detach(domain)
+
     def give_up(self):
         """Closes a disk whose move to here has failed, and its base."""
-        move = self.move.load()
         self.move.stop()
-        for domain in (host.load_json(self.path) or {"domains": []})["domains"]:
-            self.detach(domain)
-        if move and move["base"]:  # xapi may have it open as well
-            Disk(self.store, move["base"]).give_up()
+        self.close()
 
     # -- called by the pool master through the XAPI plugin -------------------
 
@@ -438,7 +446,10 @@ def _unmap(sr, vol, wwn):
 def _give_up(sr, vdi):
     from msavol.volumes import Store
     log.warning("%s: the move to here has failed, closing it", vdi)
-    Disk(Store(sr), vdi).give_up()
+    try:
+        Disk(Store(sr), vdi).give_up()
+    except Exception as e:
+        log.error("%s could not be closed: %s", vdi, e, exc_info=True)
 
 
 if __name__ == "__main__":

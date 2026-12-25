@@ -1133,8 +1133,20 @@ class ForgottenMovesIn(MoveIn):
         leaf, base, vm, copier = begin()
         vm.sock.close()
         self.closed(leaf, base)
-        # If the connection ends well, only xapi could know whether the move goes on.
         leaf, base, vm, copier = begin()
+        self.end(leaf, "MIR123abc")  # but not the base
+        self.closed(leaf, base)
+        leaf, base, vm, copier = begin()
+        # Another disk of the same VM can get the same names.
+        leaf2, base2, dummy, vm2 = self.start()
+        self.refused("several disks", self.copier, base2)
+        self.end(base2, "CP123abc")
+        vm2.sock.close()
+        self.closed(leaf2)
+        disks.extend([dummy, leaf2, base2])
+        vm.write(0, bytes(512))
+        vm.settle()
+        # If the connection ends well, only xapi could know whether the move goes on.
         vm.sock.sendall(self.bye)
         vm.sock.close()
         new, new_base, vm, copier = begin()  # it uses the same names again
@@ -1143,6 +1155,12 @@ class ForgottenMovesIn(MoveIn):
         copier.settle()
         vm.write(0, bytes(512))
         vm.settle()
+        self.call("deactivate", new, "MIR123abc")
+        path = "%s/b/run/%s/%s.json" % (lab.dir, lab.sr, new)
+        with open(path) as f:
+            state = dict(json.load(f), domains=[])  # a detach was interrupted
+        with open(path, "w") as f:
+            json.dump(state, f)
         lab.vol("destroy", new)
         self.closed(new, new_base)
         self.assertFalse([p for p in pids if os.path.exists("/proc/%d" % p)])

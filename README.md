@@ -173,6 +173,9 @@ block tracking, so switch that off first.
   arrive completely cannot be started; delete it, the original is still there.
   XAPI leaves such disks open if the toolstack restarted meanwhile. The driver then closes
   them itself.
+- XAPI gives the disks of a VM short names during a move, and two can get the same: a chance
+  of 1 in 4096 with 2 disks, 1 in 90 with 10. The move is then refused with `several disks
+  are being received`. Move the disks one at a time.
 - In the lab, moves from XOSTOR to this SR paused the VM's writes for 5 to 9 seconds.
 - A copy may take days. The driver only gives up if the other side does not answer at all
   for 10 minutes. Restarting the toolstack of either host does end the move.

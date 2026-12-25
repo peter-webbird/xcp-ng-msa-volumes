@@ -274,15 +274,22 @@ class Move:
         host.leave_service_cgroup(self.load()["pid"])  # see Receiver.run()
         return self.socket + ".fd"
 
+    def over(self):
+        """Whether the VM's writes no longer arrive."""
+        running, st = self.running(), self.load()
+        return not running or not st or st["closed"] or st["failed"]
+
     def received(self):
         """Ends receiving. Returns the base, and whether everything is in it. The VM's
         tapdisk has said goodbye by now, but that may not have been handled yet."""
         deadline, alive, st = time.time() + TIMEOUT, self.running(), self.load()
-        while alive and st["base"] and not st["closed"] and not st["failed"] \
+        while alive and st and st["base"] and not st["closed"] and not st["failed"] \
                 and time.time() < deadline:
             time.sleep(0.05)
             alive, st = self.running(), self.load()
         self.stop()
+        if not st:  # xapi detached it at the same time
+            return None, False
         return st["base"], alive and st["closed"] and not st["failed"]
 
 
