@@ -172,16 +172,21 @@ block tracking, so switch that off first.
 
 ### Moving disks of a VM that is off
 
-To this SR from an older driver, this works. **From this SR, avoid it for now**, because of
-a bug in XAPI 26.1.23 that concerns all drivers of this kind (SMAPIv3). The data is copied
-correctly, but XAPI never closes the new disk:
+To this SR from an older driver, this works. **From this SR, avoid it until the lab has
+confirmed the workaround below.** It is for a bug in XAPI 26.1.23 that concerns all drivers
+of this kind (SMAPIv3). The data is copied correctly, but XAPI never closes the new disk:
 
 - The VM only starts on the host that made the copy, and the new disk cannot be deleted.
 - Moving it back fails at the end and leaves the VM pointing to a deleted disk. The
   original is still there, but no longer attached. Attach it to the VM again.
 
-Move the disk while the VM runs instead, or copy it with `xe vdi-copy`, attach the copy and
-delete the original.
+So when XAPI detaches the old disk, the driver asks it to close the new one. That is an
+internal call of XAPI, which an update may change. If it fails, the move still succeeds,
+and SMlog says `the new disk may still be open`. Once XAPI closes the disk by itself, the
+extra call does nothing, and `pool.close_moved()` can go.
+
+Until then, move the disk while the VM runs, or copy it with `xe vdi-copy`, attach the copy
+and delete the original.
 
 ### Warm migration
 

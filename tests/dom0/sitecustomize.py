@@ -57,6 +57,21 @@ if "MSAVOL_HOST" in os.environ:
         return N(xenapi=xenapi)
     pool._session = session
 
+    def storage(method, dbg, dp, sr, vdi, vm):
+        """XAPI's VDI.deactivate: calls the driver, then closes the new disk."""
+        session()
+        assert method == "VDI.deactivate"
+        subprocess.run(
+            [LAB + "/root/usr/libexec/xapi-storage-script/datapath/msa/Datapath.deactivate",
+             "--json"], input=json.dumps({
+                 "dbg": dbg, "uri": "msa://%s/%s" % (sr, vdi),
+                 "domain": "u0_" + dp.replace("-", "_") if vm == "0" else vm}),
+            env=os.environ, check=True, stdout=subprocess.PIPE, universal_newlines=True)
+        with open(LAB + "/closed", "a") as f:
+            f.write(vdi + "\n")
+    pool._storage = storage
+    pool.DATAPATHS = LAB + "/storage-dps"
+
     # MSAVOL_CRASH=<Array or Meta method>: die right after it.
     # MSAVOL_CRASH=no-<Array method>: the array refuses it.
     # MSAVOL_CRASH=slow-<Array method>: wait until the test removes $LAB/slow.

@@ -172,6 +172,9 @@ class Disk:
         return moved
 
     def detach(self, domain):
+        move = self.move.load()
+        if move and move["finished"]:  # not in a live move, as the VM still writes
+            pool.close_moved(self.store.sr, self.vdi, domain)  # calls deactivate()
         with host.lock(self.vdi):
             st = host.load_json(self.path)
             if st is None:

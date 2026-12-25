@@ -5,7 +5,8 @@ an NBD server, while tapdisk logs which blocks the VM changes. It then copies th
 and so on, until few are left. When XAPI stops the VM to continue it elsewhere,
 Disk.deactivate() waits until the rest is copied, and fails if it cannot be. So XAPI
 never starts a VM on a copy that lacks something. Data.stat cannot tell it that late.
-If the VM is off, XAPI makes the same calls, but the disk is attached and not open.
+If the VM is off, XAPI makes the same calls, but the disk is attached and not open, and
+XAPI has to be told to close the new disk, see pool.close_moved().
 
 Into this SR from a driver of the same kind (SMAPIv3): XAPI writes to a new disk through
 its tapdisk. Nothing here is involved.
