@@ -231,6 +231,9 @@ def give_up(d):
         bases = [(vdi, "CP" + name[3:]) for name in st["domains"]
                  for vdi in host.opened_as(d.store.sr, "CP" + name[3:])]
     d.move.stop()
+    for name in st["domains"]:
+        if name.startswith("move-"):  # d is the base of that disk, whose process has it open
+            d.sibling(name[5:]).move.stop()
     _close(d, st)
     for vdi, domain in bases:
         d.sibling(vdi).detach(domain)

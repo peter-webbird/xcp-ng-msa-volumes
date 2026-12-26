@@ -1200,6 +1200,16 @@ class ForgottenMovesIn(MoveIn):
             json.dump(state, f)
         lab.vol("destroy", new)
         self.closed(new, new_base)
+        leaf, base, vm, copier = begin()
+        with open("%s/b/run/%s/%s.move" % (lab.dir, lab.sr, leaf)) as f:
+            pids.append(json.load(f)["pid"])
+        vm.sock.sendall(self.bye)
+        vm.sock.close()
+        time.sleep(0.5)
+        lab.vol("destroy", base)  # first, while the process that receives has it open
+        self.assertFalse(os.path.exists("/proc/%d" % pids[-1]))
+        lab.vol("destroy", leaf)
+        self.closed(leaf, base)
         self.assertFalse([p for p in pids if os.path.exists("/proc/%d" % p)])
         for disk in disks:
             lab.vol("destroy", disk)
