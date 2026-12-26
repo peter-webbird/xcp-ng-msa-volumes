@@ -5,6 +5,8 @@ Release:   1%{dist}
 Summary:   XCP-ng storage driver with one thin HPE MSA volume per VM disk
 License:   LGPL-2.1
 BuildArch: noarch
+# Not installed on XCP-ng 9.0 Alpha by default. It is what runs such drivers.
+Requires:  xapi-storage-script
 Requires:  python3-xapi-storage, device-mapper-multipath, blktap
 AutoReqProv: no
 %global __os_install_post %{nil}

@@ -205,7 +205,7 @@ that XAPI has the move no longer on record. If not, the move fails, and the orig
 as it was. In the lab, moved disks survived a restart of the toolstack, and so did the
 original after a move that failed.
 
-- If a move fails, SMlog on the host that made the copy says `the move of ... is given up`
+- If a move fails, the log on the host that made the copy says `the move of ... is given up`
   and why. XAPI may show another reason. A useless copy can stay on the other SR; delete it.
 - Until all disks of the VM are moved, do not copy one of them with `xe vdi-copy`, and do
   not attach it to another VM. The move then fails at the end. If that happens on another
