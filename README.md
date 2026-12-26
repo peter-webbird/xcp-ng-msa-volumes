@@ -30,6 +30,7 @@ passed; backups, two paths, outages, a full pool and HA have not been tried ther
 | High availability, and disks that several VMs share | yes, no changed block tracking for those |
 | The VMs' definitions on the SR, for disaster recovery | yes, by `xe-backup-metadata` |
 | Suspend, snapshot with memory | yes |
+| Graphs of disks in Xen Orchestra | yes; after an update, once the VM has been restarted or migrated; without multipathing they can be missing for a while |
 
 Things to know before choosing it:
 
