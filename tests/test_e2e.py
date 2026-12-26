@@ -970,7 +970,7 @@ class MoveIn(Case):
         return self.lab.call("b", "Datapath." + method, domain=domain,
                              uri="msa://%s/%s" % (self.lab.sr, disk))
 
-    def start(self, base_of=None):
+    def start(self, base_of=None, connect=lambda sock: move.Client(sock, b"")):
         """Returns the two disks, the snapshot, and a connection for the VM's writes."""
         self.bye = move.REQUEST.pack(0x25609513, 0, move.DISCONNECT, bytes(8), 0, 0)
         lab = self.lab
@@ -985,7 +985,7 @@ class MoveIn(Case):
             s.connect(path)
             s.sendmsg([b"dp"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS,
                                  array.array("i", [theirs.fileno()]))])
-        return leaf, base, dummy, move.Client(ours, b"")
+        return leaf, base, dummy, connect(ours)
 
     def copier(self, base):
         for method in ("attach", "activate", "attach"):  # xapi asks twice
@@ -1185,6 +1185,12 @@ class BarelyBegunMovesIn(MoveIn):
         self.call("attach", base, "CP123abc")
         vm.sock.close()
         self.closed(leaf, base)
+        # Tapdisk still sends the writes to the disk of an earlier move, on another host.
+        leaf2, base2, dummy2, unused = self.start(connect=lambda sock: sock)
+        with self.assertRaisesRegex(move.host.HostError, "closed the connection"):
+            self.copier(base2)
+        self.closed(leaf2, base2)
+        unused.close()
         lone = lab.create()
         for method in ("attach", "activate"):
             self.call(method, lone, "MIR456def")
@@ -1207,7 +1213,7 @@ class BarelyBegunMovesIn(MoveIn):
         lab.vol("destroy", used)  # only a move's disks are closed
         self.assertEqual(lab.disk_state("b", used)["active"], ["1"])
         lab.unplug("b", used)
-        for disk in (dummy, leaf, base, copy):
+        for disk in (dummy, leaf, base, dummy2, leaf2, base2, copy):
             lab.vol("destroy", disk)
         self.assertEqual(set(lab.array_state()), volumes)
 

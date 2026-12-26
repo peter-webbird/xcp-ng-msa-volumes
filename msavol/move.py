@@ -424,6 +424,11 @@ class Receiver:
         self.written = {}
         self.full = (1 << MIB // SECTOR) - 1
         self.failed = threading.Event()
+        self.connected = False  # the VM's tapdisk, at least once
+
+    def _vm_opens(self, name):
+        self.connected = True
+        self.move.update(closed=False)
 
     def _fail(self):
         self.move.update(failed=True)
@@ -491,6 +496,10 @@ class Receiver:
             self.switching = True
             try:
                 self.cond.wait_for(lambda: not self.busy)
+                # Xapi has made tapdisk connect before it copies. After a failed move, that
+                # may have gone to the earlier disk. At the end the VM would be lost.
+                if not self.connected:
+                    raise host.HostError("the VM's writes do not arrive")
                 base = Disk(self.disk.store, vdi)
                 self.move.update(base=vdi)  # first, as it is what ends the next step
                 base.attach("move-" + self.move.vdi)
@@ -521,8 +530,8 @@ class Receiver:
             sockets.append(sock)
         self.move.update(ready=True)
         threading.Thread(target=self._accept, daemon=True, args=(
-            sockets[0], self._passed, lambda name: self.move.update(closed=False),
-            self.write_vm, lambda: self.move.update(closed=True), True)).start()
+            sockets[0], self._passed, self._vm_opens, self.write_vm,
+            lambda: self.move.update(closed=True), True)).start()
         threading.Thread(target=self._accept, daemon=True, args=(
             sockets[1], lambda conn: conn, self.use_base, self.write_base,
             lambda: None, False)).start()
