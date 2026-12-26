@@ -12,8 +12,9 @@ includes Xen Orchestra's backup, replication, restore and warm migration, outage
 crashes, toolstack restarts and a full pool. Its array
 commands work on a real MSA 2060 (firmware IN210P003). The two have never been used
 together. **Not tested yet:** real hosts with a real MSA, Fibre Channel, three
-hosts, HVM VMs such as Windows (the lab's were PV), and runs of days. XCP-ng 9.0 Alpha is
-meant to work, but has not been tried yet.
+hosts, HVM VMs such as Windows (the lab's were PV), and runs of days. On two
+XCP-ng 9.0 Alpha hosts, starting, stopping, restarts, snapshots, live migration and moves
+passed; backups, two paths, outages, a full pool and HA have not been tried there.
 
 ## What works
 
