@@ -5,10 +5,10 @@ array's management, so without it the migration must not begin. 2 stops it, 1 do
 import sys
 
 import xapi.storage.log  # noqa: F401  (sends logging to SMlog)
-from msavol import pool
+from msavol import workarounds
 
 try:
-    problem = pool.before_migration(sys.argv[sys.argv.index("-vmuuid") + 1])
+    problem = workarounds.migration_problem(sys.argv[sys.argv.index("-vmuuid") + 1])
 except Exception as e:  # XAPI runs this for every VM, also those on other storage
     print("msavol cannot check the array: %s" % e)
     sys.exit(1)

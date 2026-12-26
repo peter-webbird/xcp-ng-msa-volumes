@@ -24,6 +24,18 @@ class HostError(Exception):
     pass
 
 
+def sr_dir(sr):
+    """Where this host keeps what it has open."""
+    return "%s/%s" % (RUN, sr)
+
+
+def opened_as(sr, domain):
+    """The disks that this host has open as that domain."""
+    run = sr_dir(sr) + "/"
+    return [name[:-5] for name in os.listdir(run) if name.endswith(".json") and
+            domain in (load_json(run + name) or {}).get("domains", [])]
+
+
 def run(*cmd, meanwhile=None):
     """meanwhile is called every 0.1 s until the command is done."""
     p = subprocess.Popen([str(c) for c in cmd], stdin=subprocess.DEVNULL,
@@ -354,32 +366,22 @@ def tap_open(pid, minor, device, read_only, log_path):
     run(*cmd)
 
 
-def _tap_drain(command, pid, minor):
-    """Pause and close wait for the requests under way. But after the last one tapdisk
-    can fall asleep, for up to 10 minutes, with the guest waiting. Any other request
-    wakes it."""
-    wake = [TAP_CTL, "stats", "-p", str(pid), "-m", str(minor)]
-    run(TAP_CTL, command, "-p", pid, "-m", minor, meanwhile=lambda: subprocess.call(
-        wake, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+def tap_alive(pid):
+    if os.path.exists("/proc/%d" % pid):
+        return True
+    log.error("tapdisk %d has died", pid)
+    return False
 
 
-def tap_close(pid, minor):
-    """False if the tapdisk had already died, so its last writes are unknown."""
-    if not os.path.exists("/proc/%d" % pid):
-        log.error("tapdisk %d died while a disk was open", pid)
-        return False
-    _tap_drain("close", pid, minor)
-    return True
+def tap_stop(command, pid, minor, **options):
+    """For close and pause, which wait for the requests under way."""
+    run(TAP_CTL, command, "-p", pid, "-m", minor, **options)
 
 
 def tap_free(pid, minor):
     if os.path.exists("/proc/%d" % pid):
         run(TAP_CTL, "detach", "-p", pid, "-m", minor)
     run(TAP_CTL, "free", "-m", minor)
-
-
-def tap_pause(pid, minor):
-    _tap_drain("pause", pid, minor)
 
 
 def tap_unpause(pid, minor, log_path):

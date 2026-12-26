@@ -9,9 +9,11 @@ import xapi.storage.api.v5.plugin as plugin
 import xapi.storage.api.v5.volume as volume
 from xapi.storage import log
 
+from msavol import workarounds
 from msavol.disk import Disk
 from msavol.move import Move
-from msavol.volumes import SRs, Store, Volumes
+from msavol.store import Store
+from msavol.volumes import SRs, Volumes
 
 VERSION = "0.1"
 
@@ -62,7 +64,7 @@ class Datapath(datapath.Datapath_skeleton):
         _disk(uri).deactivate(domain)
 
     def detach(self, dbg, uri, domain):
-        _disk(uri).detach(domain)
+        workarounds.detach(_disk(uri), domain)
 
     def open(self, dbg, uri, persistent):
         pass

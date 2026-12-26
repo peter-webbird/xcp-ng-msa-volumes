@@ -18,11 +18,14 @@ from msavol import move
 
 class Case(unittest.TestCase):
     number = 0
+    standard = False  # without the workarounds
 
     @classmethod
     def setUpClass(cls):
         cls.lab = Lab(cls.number)
         cls.addClassCleanup(cls.lab.close)
+        if cls.standard:
+            open(cls.lab.dir + "/standard", "w").close()
         cls.lab.setup_sr()
 
     def tracked(self):
@@ -135,7 +138,7 @@ class Lifecycle(Case):
 
         listed = {v["key"]: v for v in lab.call("a", "SR.ls", sr=lab.sr)}
         self.assertEqual(set(listed), {disk, snap, clone})
-        self.assertTrue(listed[snap]["read_write"])  # replicas inherit it
+        self.assertEqual(listed[snap]["read_write"], not self.standard)  # replicas inherit it
         s = lab.plug("a", snap)
         self.assertRaises(OSError, s.write, 0, 9)
         lab.unplug("a", snap)
@@ -1543,6 +1546,25 @@ class Outages(Case):
             if not closed:
                 lab.unplug("a", disk)
 
+
+# As it should be once the bugs are fixed. XAPI's part is not simulated, so this shows that
+# each workaround can be left out, not that it is no longer needed.
+
+class StandardLifecycle(Lifecycle):
+    number = 19
+    standard = True
+
+
+class StandardMovesIn(MovesIn):
+    number = 20
+    standard = True
+
+
+class StandardMovesOut(MovesOut):
+    number = 21
+    standard = True
+    test_disk_of_a_vm_that_is_off = None  # these two are about the bugs
+    test_given_up_after_the_copy_was_complete = None
 
 if __name__ == "__main__":
     unittest.main()

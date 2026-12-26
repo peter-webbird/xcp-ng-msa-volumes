@@ -11,10 +11,11 @@ import subprocess
 import sys
 import time
 
-from msavol import host, pool
+from msavol import cluster, host, workarounds
 from msavol.array import ArrayError
 from msavol.meta import Meta, MetaError
-from msavol.move import Move, opened_as, receiver, receiving
+from msavol.move import Move, receiver
+from msavol.store import Store
 
 log = logging.getLogger("msavol")
 
@@ -22,17 +23,16 @@ RESUME_AFTER = 10  # seconds until a guest resumes if a log switch was killed
 UNMAP_AFTER = 30  # seconds until the array is asked again to unmap a disk
 
 
-def sr_dir(sr):
-    return "%s/%s" % (host.RUN, sr)
-
-
 class Disk:
     def __init__(self, store, vdi):
         self.store = store
         self.meta = store.meta
         self.vdi = vdi
-        self.path = "%s/%s.json" % (sr_dir(store.sr), vdi)
+        self.path = "%s/%s.json" % (host.sr_dir(store.sr), vdi)
         self.move = Move(store.sr, vdi)
+
+    def sibling(self, vdi):
+        return Disk(self.store, vdi)
 
     def _record(self):
         return self.store.record(self.meta.load(), self.vdi)
@@ -58,24 +58,13 @@ class Disk:
                        Meta.log_length(item["size"]))
 
     def _hold_log(self, item):
-        """To be called before tapdisk closes a log. None if there is none, or on error."""
-        try:
-            return host.dm_hold(self._log_name(item)) if item else None
-        except (OSError, host.HostError) as e:
-            log.error("%s: cannot hold the change log: %s", self.vdi, e)
-            return None
+        """To be called before tapdisk closes a log. None if there is none."""
+        return workarounds.hold_log(self._log_name(item)) if item else None
 
     def _close_log(self, item, held, closed=True):
         """Unless all of it is on disk, it stays marked as open: everything changed.
         closed is False if tapdisk had died."""
-        complete = False
-        if held:
-            with held:
-                try:
-                    host.dm_flush(self._log_name(item))
-                    complete = closed
-                except (OSError, host.HostError) as e:
-                    log.error("%s: some changes are not known: %s", self.vdi, e)
+        complete = workarounds.log_written(self._log_name(item), held) and closed
         host.dm_remove(self._log_name(item))
         if complete:
             with contextlib.suppress(OSError):
@@ -89,14 +78,14 @@ class Disk:
             if st is None:
                 rec = self._record()
                 if rec["copy"]:
-                    pool.on_master("Volumes", "end_copy", self.store.sr,
+                    cluster.on_master("Volumes", "end_copy", self.store.sr,
                                    [self.vdi, rec["copy"], False])
                     rec = self._record()
                 if rec["nodata"]:
                     raise host.HostError("this snapshot's data was destroyed")
                 array = self.store.array
-                with host.lock(rec["vol"]):  # see _disconnect()
-                    device = self._connect(rec)
+                with host.lock(rec["vol"]):  # see Store.disconnect_unused()
+                    device = workarounds.connect(self, rec)
                     try:
                         pid, minor = host.tap_create()
                     except Exception:
@@ -121,24 +110,6 @@ class Disk:
             *([["BlockDevice", {"path": tapdev}]] if found else []),
             ["Nbd", {"uri": nbd}],
         ]
-
-    def _connect(self, rec):
-        """In a live migration, the VM is stopped by now and cannot go back to the other
-        host. So wait for the array then, instead of failing."""
-        arriving = False
-        while True:
-            try:
-                return host.connect(self.store.array, rec["vol"], rec["wwn"])
-            except ArrayError as e:
-                try:
-                    arriving = pool.arriving(self.vdi)
-                except Exception as problem:  # the pool's master may be away as well
-                    log.error("cannot ask xapi about %s: %s", self.vdi, problem)
-                if not arriving:
-                    raise
-                log.error("%s: the VM waits for the array: %s", self.vdi, e)
-                self.store.array.session = None  # log in again, to any controller
-                time.sleep(5)
 
     def activate(self, domain):
         with host.lock(self.vdi):
@@ -178,22 +149,11 @@ class Disk:
             st = host.load_json(self.path)
             if not st or self._deactivate(st, domain, moving):
                 return
-        if self._migrating():
+        if workarounds.still_moving(self):
             self.detach(domain)  # xapi does not call this after an error
             raise host.HostError("%s could not be moved: the other SR lacks the last "
                                  "changes" % self.vdi)
         self.move.forget()
-
-    def _migrating(self):
-        """Xapi does not say so when it gives up a move after the copy was complete, for
-        example because another disk's copy failed. The VM may then run on for months,
-        and an error at the end would kill it if it is about to go to another host."""
-        try:
-            tasks = pool.migrations(self.vdi)
-            return bool(set(tasks) & set(self.move.load()["tasks"]))
-        except Exception as e:
-            log.error("cannot ask xapi whether %s is being moved: %s", self.vdi, e)
-            return True
 
     def _deactivate(self, st, domain, moving=False):
         """Returns False if the disk was being moved and the other SR lacks something."""
@@ -206,7 +166,9 @@ class Disk:
                     self._switch(st)
             item = st["log"]
             held = self._hold_log(item)
-            closed = host.tap_close(st["pid"], st["minor"])
+            closed = host.tap_alive(st["pid"])  # else its last writes are unknown
+            if closed:
+                workarounds.tap_stop("close", st["pid"], st["minor"])
             if item:
                 st["log"] = None
                 host.save_json(self.path, st)  # first, as only this process can check it
@@ -219,22 +181,6 @@ class Disk:
         return moved
 
     def detach(self, domain):
-        st, move = host.load_json(self.path), self.move.load()  # in this order
-        self._detach(domain)
-        # Did this end the move of a disk whose VM is off? In a live move, XAPI does this
-        # while the VM still writes. To give up a move, it may do it twice.
-        if domain.startswith("u0_mirror_") and st and domain in st["domains"] and \
-                move and move["complete"] and \
-                all(d.startswith("u0_") for d in st["active"]):
-            try:
-                if move["failed"] or not move["finished"]:
-                    raise host.HostError("%s was opened during its move" % self.vdi)
-                pool.close_moved(self.store.sr, self.vdi, domain)  # calls deactivate()
-            except Exception as e:  # xapi may report something else
-                log.error("the move of %s is given up: %s", self.vdi, e)
-                raise
-
-    def _detach(self, domain):
         with host.lock(self.vdi):
             st = host.load_json(self.path)
             if st is None:
@@ -267,13 +213,10 @@ class Disk:
     # -- moving to and from other SRs, see move.py ---------------------------
 
     def start_move(self, remote):
-        self._stop_sending()  # xapi may have given up an earlier one, see _migrating()
+        self._stop_sending()  # xapi may have given up an earlier one, see still_moving()
         if self._record()["sharable"]:  # only this host's writes would be noticed
             raise host.HostError("a shared disk cannot be moved while it is in use")
-        tasks = pool.migrations(self.vdi)
-        if not tasks:  # then _migrating() could never tell
-            raise host.HostError("xapi is not moving a VM that uses this disk")
-        return self.move.start("send", remote, tasks=tasks)
+        return self.move.start("send", remote, tasks=workarounds.tasks_of_move(self.vdi))
 
     def _stop_sending(self):
         self.move.stop()
@@ -304,13 +247,13 @@ class Disk:
         if st["kind"] == "receive":
             base, complete = self.move.received()
             if base:
-                base = Disk(self.store, base)
+                base = self.sibling(base)
                 if complete:
-                    pool.on_master("Volumes", "received", self.store.sr,
+                    cluster.on_master("Volumes", "received", self.store.sr,
                                    [self.vdi, base.vdi])
                     base.detach("move-" + self.vdi)
                 else:
-                    base.close(host.load_json(base.path))
+                    workarounds.close_incomplete_base(base, "move-" + self.vdi)
         else:
             self._stop_sending()
         self.move.forget()
@@ -320,41 +263,9 @@ class Disk:
     def import_activate(self, domain):
         """Volume.compose will be called for this disk. Until then it is incomplete."""
         self.state()
-        for vdi in receiving(self.store.sr, domain):
-            other = Disk(self.store, vdi)
-            # Left by an earlier try? But XAPI's short names are now and then the same for
-            # two disks of a VM, which it moves at the same time. receiver() refuses that.
-            if vdi != self.vdi and other.move.over():
-                other.give_up()
-        pool.on_master("Volumes", "receive", self.store.sr, [self.vdi])
+        workarounds.close_earlier_tries(self, domain)
+        cluster.on_master("Volumes", "receive", self.store.sr, [self.vdi])
         return self.move.listen()
-
-    def close(self, st):
-        """Closes a useless disk for all who have it open in that state."""
-        for domain in st and st["domains"] or [""]:  # none if a detach was interrupted
-            self.detach(domain)
-
-    def give_up(self):
-        """Closes a disk whose move to here has failed, and its base. Returns whether it
-        did: not if something else has the disk open."""
-        st = host.load_json(self.path)
-        if not st:
-            rec = self.meta.load()["vdis"].get(self.vdi)
-            if rec and rec["vol"] and host.has_device(rec["wwn"]):
-                log.warning("%s: an attach was interrupted", self.vdi)
-                _disconnect(self.store, rec["vol"], rec["wwn"])
-            return False
-        if not all(d.startswith(("MIR", "CP", "move-")) for d in st["domains"]):
-            return False
-        bases, move = [], self.move.load()
-        if move and not move["base"]:  # xapi may have opened it, but not connected yet
-            bases = [(vdi, "CP" + d[3:]) for d in st["domains"]
-                     for vdi in opened_as(self.store.sr, "CP" + d[3:])]
-        self.move.stop()
-        self.close(st)
-        for vdi, domain in bases:
-            Disk(self.store, vdi).detach(domain)
-        return True
 
     # -- called by the pool master through the XAPI plugin -------------------
 
@@ -363,7 +274,7 @@ class Disk:
         one log or the other. Returns True if the disk is in use here."""
         st, move = host.load_json(self.path), self.move.load()
         if st and not st["paused"] and move and move["kind"] == "send" and \
-                move["complete"] and not self._migrating():
+                move["complete"] and not workarounds.still_moving(self):
             self._stop_sending()
         with host.lock(self.vdi):
             st = host.load_json(self.path)
@@ -397,7 +308,7 @@ class Disk:
             st["paused"] = True
             host.save_json(self.path, st)
             self.background("resume", self.vdi)
-        host.tap_pause(st["pid"], st["minor"])  # harmless if it already is
+        workarounds.tap_stop("pause", st["pid"], st["minor"])  # harmless if it already is
         host.tap_unpause(st["pid"], st["minor"], log_path)
         st.update(changes, paused=False)
         host.save_json(self.path, st)
@@ -427,10 +338,9 @@ class Disk:
 
 def _watchdog(sr, vdi):
     """Resumes a guest if the process that paused it was killed."""
-    from msavol.volumes import Store
     time.sleep(RESUME_AFTER)
     while True:
-        st = host.load_json("%s/%s.json" % (sr_dir(sr), vdi))
+        st = host.load_json("%s/%s.json" % (host.sr_dir(sr), vdi))
         if not st or not st["paused"]:
             return
         log.warning("%s: nobody resumed this disk, doing it now", vdi)
@@ -442,24 +352,15 @@ def _watchdog(sr, vdi):
         time.sleep(10)
 
 
-def _disconnect(store, vol, wwn):
-    """Unless a disk has it open: maybe another one than before, see Store.swap()."""
-    with host.lock(vol):
-        if all((host.load_json(path) or {}).get("vol") != vol
-               for path in glob.glob(sr_dir(store.sr) + "/*.json")):
-            host.disconnect(store.array, vol, wwn)
-
-
 def _unmap(sr, vol, wwn):
     """Removes the devices and the mapping of a detached volume, once the array answers.
     Ends if the SR is detached: attaching it again does the same."""
-    from msavol.volumes import Store
     while True:
         store = Store(sr)
         try:
             with host.lock("unmap-" + sr):  # so that others need not try as well
                 store.array.pool_space()  # can take minutes
-            _disconnect(store, vol, wwn)
+            store.disconnect_unused(vol, wwn)
             return
         except (OSError, ArrayError, host.HostError) as e:
             log.warning("%s is still mapped: %s", vol, e)
@@ -467,10 +368,9 @@ def _unmap(sr, vol, wwn):
 
 
 def _give_up(sr, vdi):
-    from msavol.volumes import Store
     log.warning("%s: the move to here has failed, closing it", vdi)
     try:
-        Disk(Store(sr), vdi).give_up()
+        workarounds.give_up(Disk(Store(sr), vdi))
     except Exception as e:
         log.error("%s could not be closed: %s", vdi, e, exc_info=True)
 

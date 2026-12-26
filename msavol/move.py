@@ -6,7 +6,7 @@ and so on, until few are left. When XAPI stops the VM to continue it elsewhere,
 Disk.deactivate() waits until the rest is copied, and fails if it cannot be. So XAPI
 never starts a VM on a copy that lacks something. Data.stat cannot tell it that late.
 If the VM is off, XAPI makes the same calls, but the disk is attached and not open, and
-XAPI has to be told to close the new disk, see pool.close_moved().
+XAPI has to be told to close the new disk, see workarounds.detach().
 
 Into this SR from a driver of the same kind (SMAPIv3): XAPI writes to a new disk through
 its tapdisk. Nothing here is involved.
@@ -41,7 +41,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import parse_qs, urlparse
 
-from msavol import host, meta
+from msavol import host, meta, workarounds
 
 log = logging.getLogger("msavol")
 
@@ -173,7 +173,7 @@ class Move:
     def __init__(self, sr, vdi):
         self.sr = sr
         self.vdi = vdi
-        self.path = "%s/%s/%s.move" % (host.RUN, sr, vdi)
+        self.path = "%s/%s.move" % (host.sr_dir(sr), vdi)
         self.end = self.path + "-end"
         self.socket = "%s/%s" % (host.RUN, vdi)  # short enough for a socket's name
         self.lock = threading.Lock()
@@ -271,7 +271,7 @@ class Move:
             if not self.running():
                 raise host.HostError("cannot receive %s, see the log" % self.vdi)
             time.sleep(0.05)
-        host.leave_service_cgroup(self.load()["pid"])  # see Receiver.run()
+        host.leave_service_cgroup(self.load()["pid"])  # see receive_failed()
         return self.socket + ".fd"
 
     def over(self):
@@ -293,16 +293,9 @@ class Move:
         return st["base"], alive and st["closed"] and not st["failed"]
 
 
-def opened_as(sr, domain):
-    """The disks that this host has open as that domain."""
-    run = "%s/%s/" % (host.RUN, sr)
-    return [name[:-5] for name in os.listdir(run) if name.endswith(".json") and
-            domain in (host.load_json(run + name) or {}).get("domains", [])]
-
-
 def receiving(sr, domain):
-    """Those of them that are being received."""
-    return [vdi for vdi in opened_as(sr, domain)
+    """The disks that this host is receiving as that domain."""
+    return [vdi for vdi in host.opened_as(sr, domain)
             if (Move(sr, vdi).load() or {}).get("kind") == "receive"]
 
 
@@ -487,7 +480,6 @@ class Receiver:
 
     def use_base(self, vdi):
         """From now on, everything goes to that disk."""
-        from msavol.disk import Disk  # which needs this module
         with self.cond:
             if self.move.load()["base"] == vdi:
                 return
@@ -496,11 +488,8 @@ class Receiver:
             self.switching = True
             try:
                 self.cond.wait_for(lambda: not self.busy)
-                # Xapi has made tapdisk connect before it copies. After a failed move, that
-                # may have gone to the earlier disk. At the end the VM would be lost.
-                if not self.connected:
-                    raise host.HostError("the VM's writes do not arrive")
-                base = Disk(self.disk.store, vdi)
+                workarounds.check_writes_arrive(self.connected)
+                base = self.disk.sibling(vdi)
                 self.move.update(base=vdi)  # first, as it is what ends the next step
                 base.attach("move-" + self.move.vdi)
                 device = os.open(base.state()["device"], os.O_RDWR | os.O_DIRECT)
@@ -535,10 +524,8 @@ class Receiver:
         threading.Thread(target=self._accept, daemon=True, args=(
             sockets[1], lambda conn: conn, self.use_base, self.write_base,
             lambda: None, False)).start()
-        # Xapi closes the disks of a failed move, but tries that only once, which fails if
-        # it is just being restarted here. This process outlives that.
         self.failed.wait()
-        self.disk.background("give_up", self.move.vdi)
+        workarounds.receive_failed(self.disk)
 
     def _accept(self, sock, *args):
         while True:
@@ -569,7 +556,7 @@ class Receiver:
 
 def main():
     from msavol.disk import Disk  # which needs this module
-    from msavol.volumes import Store
+    from msavol.store import Store
     kind, sr, vdi, *args = sys.argv[1:]
     move, disk = Move(sr, vdi), Disk(Store(sr), vdi)
     move.update(pid=os.getpid())

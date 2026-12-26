@@ -8,7 +8,11 @@ import time
 import types
 
 if "MSAVOL_HOST" in os.environ:
-    from msavol import array, disk, host, meta, move, pool
+    from msavol import array, cluster, disk, host, meta, move, workarounds
+
+    class Everything:
+        def __contains__(self, name):
+            return True
 
     NAME = os.environ["MSAVOL_HOST"]
     LAB = os.environ["MSAVOL_LAB"]
@@ -18,9 +22,11 @@ if "MSAVOL_HOST" in os.environ:
     host.KEPT = "%s/%s/etc" % (LAB, NAME)
     host.TAP_CTL = os.path.dirname(os.path.abspath(__file__)) + "/tap-ctl"
     host.TAPDEV = LAB + "/tapdev"
+    if os.path.exists(LAB + "/standard"):
+        workarounds.STANDARD = Everything()
     host.scsi_hosts = lambda: HOSTS[NAME]["scsi"]
     host.initiators = lambda: HOSTS[NAME]["initiators"]
-    pool.is_master = lambda: HOSTS[NAME]["master"]
+    cluster.is_master = lambda: HOSTS[NAME]["master"]
     disk.RESUME_AFTER = 3
     array.COPY_POLL = 0.1
     disk.UNMAP_AFTER = 1
@@ -99,7 +105,7 @@ if "MSAVOL_HOST" in os.environ:
         if os.path.exists(LAB + "/no-xapi"):
             raise ConnectionRefusedError("xapi is not running")
         return N(xenapi=xenapi)
-    pool._session = session
+    cluster._login = session
 
     def storage(method, dbg, dp, sr, vdi, vm):
         """XAPI's VDI.deactivate: calls the driver, then closes the new disk, and
@@ -117,8 +123,8 @@ if "MSAVOL_HOST" in os.environ:
         for name in ("send", "recv"):
             if name == "send" or not os.path.exists(LAB + "/close-fails"):
                 host.save_json("%s/storage_mirrors_%s.json" % (LAB, name), {})
-    pool._storage = storage
-    pool.XAPI = LAB
+    workarounds._storage = storage
+    workarounds.XAPI = LAB
 
     # MSAVOL_CRASH=<Array or Meta method>: die right after it.
     # MSAVOL_CRASH=no-<Array method>: the array refuses it.
@@ -131,8 +137,8 @@ if "MSAVOL_HOST" in os.environ:
             setattr(host, crash[5:], lambda *args: os._exit(9))
             del os.environ["MSAVOL_CRASH"]  # not in its watchdog
     elif crash.startswith("ask-"):
-        ask = pool.ask_hosts
-        pool.ask_hosts = lambda function, *args: os._exit(9) \
+        ask = cluster.ask_hosts
+        cluster.ask_hosts = lambda function, *args: os._exit(9) \
             if function == crash[4:] else ask(function, *args)
     elif crash.startswith("slow-"):
         owner = array.Array if hasattr(array.Array, crash[5:]) else meta.Meta

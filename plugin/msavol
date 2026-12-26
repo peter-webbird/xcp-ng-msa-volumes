@@ -6,19 +6,21 @@ import XenAPIPlugin
 import xapi.storage.log  # noqa: F401  (sends logging to SMlog)
 from xapi.storage.api.v5.volume import Sr_not_attached
 
+from msavol import workarounds
 from msavol.array import ArrayError
 from msavol.disk import Disk
-from msavol.volumes import SRs, Store, Volumes
+from msavol.store import Store
+from msavol.volumes import SRs, Volumes
 
 
-def _on_disk(method):
+def _on_disk(function):
     def call(session, args):
         sr, vdi, *rest = json.loads(args["args"])
         try:
             store = Store(sr)
         except Sr_not_attached:  # so none of its disks can be open here
             return json.dumps(None)
-        return json.dumps(getattr(Disk(store, vdi), method)(*rest))
+        return json.dumps(function(Disk(store, vdi), *rest))
     return call
 
 
@@ -38,8 +40,8 @@ def volume(session, args):
 
 
 if __name__ == "__main__":
-    XenAPIPlugin.dispatch({"switch": _on_disk("switch"),
-                           "attached": _on_disk("attached"),
-                           "flush_log": _on_disk("flush_log"),
-                           "give_up": _on_disk("give_up"),
+    XenAPIPlugin.dispatch({"switch": _on_disk(Disk.switch),
+                           "attached": _on_disk(Disk.attached),
+                           "flush_log": _on_disk(Disk.flush_log),
+                           "give_up": _on_disk(workarounds.give_up),
                            "answers": answers, "volume": volume})

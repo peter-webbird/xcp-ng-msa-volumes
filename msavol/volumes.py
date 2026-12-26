@@ -15,24 +15,14 @@ import uuid
 import xapi.storage.api.v5.volume as api
 
 from msavol import array as msa
-from msavol import disk, host, pool
+from msavol import cluster, host, workarounds
 from msavol.meta import CBT_BLOCK, VOLUME_SIZE, Meta, MetaError, editing, xapi_bitmap
+from msavol.store import Store, VolumeError
 
 log = logging.getLogger("msavol")
 
-GIB = 1 << 30
 REQUIRED = ("address", "username", "pool", "cert_sha256")
-# About where the array's own high threshold is. Past that it refuses new volumes,
-# so a lower value only helps for what it still accepts.
-MIN_FREE_GIB = "400"
 COPY_LOST = 3600  # seconds in which the array lists no copy, before giving up on it
-
-
-class VolumeError(Exception):
-    pass
-
-
-BACKUP = "Pool Metadata Backup"  # the disk that xe-backup-metadata makes
 
 
 def _password(secret, at_boot):
@@ -42,7 +32,7 @@ def _password(secret, at_boot):
     kept = host.load_json(path)
     if kept and at_boot:
         return kept
-    password = pool.secret(secret)
+    password = cluster.secret(secret)
     if kept or at_boot:
         host.save_json(path, password)
     return password
@@ -58,182 +48,13 @@ def _conf_with_password(configuration, at_boot=False):
     return conf
 
 
-class Store:
-    """One attached SR."""
-
-    def __init__(self, sr):
-        self.sr = sr
-        self.conf = host.load_json(disk.sr_dir(sr) + "/sr.json")
-        if self.conf is None:
-            raise api.Sr_not_attached(sr)
-        self.meta = Meta(self.conf["meta_device"])
-        self._array = None
-
-    @property
-    def array(self):
-        if self._array is None:
-            self._array = msa.Array(self.sr, self.conf)
-        return self._array
-
-    @staticmethod
-    def record(doc, key):
-        rec = doc["vdis"].get(key)
-        if rec is None or rec["deleted"] or rec["pending"]:
-            raise api.Volume_does_not_exist(key)
-        return rec
-
-    def describe(self, key, rec, allocated=0):
-        # Snapshots are not writable, and activate() sees to that. But Xen Orchestra gives
-        # a replica what is said here, and other SRs then refuse to write the copy.
-        return {
-            "key": key, "uuid": rec["uuid"] or key, "name": rec["name"],
-            "description": rec["description"], "read_write": True,
-            "sharable": rec["sharable"], "virtual_size": rec["size"],
-            "physical_utilisation": allocated,
-            "uri": ["msa://%s/%s" % (self.sr, key)], "keys": rec["keys"],
-            "cbt_enabled": rec["cbt"],
-        }
-
-    def collect(self, doc):
-        """Finishes interrupted creations and deletes what nothing needs.
-
-        The array cannot delete a volume that has snapshots, so a deleted disk
-        stays, hidden, until its last snapshot or clone is gone.
-        """
-        vdis = doc["vdis"]
-        copies = {r["copy"] for r in vdis.values() if not r["deleted"]}
-        progress = True
-        while progress:
-            progress = False
-            for key, rec in list(vdis.items()):
-                if key in copies or not (
-                        rec["deleted"] or rec["pending"] or rec["nodata"]):
-                    continue
-                if rec["vol"]:
-                    if any(r["vol"] and r["parent"] == key for r in vdis.values()):
-                        continue
-                    if rec["pending"]:
-                        self.array.abort_copy(rec["vol"])
-                    try:
-                        self.array.delete(rec["vol"], rec["wwn"], bool(rec["parent"]))
-                    except msa.ArrayError as e:
-                        log.warning("will retry deleting %s: %s", rec["vol"], e)
-                        continue
-                    rec["vol"] = None
-                    progress = True
-                if rec["deleted"] or rec["pending"]:
-                    self._forget_snapshot(doc, key)
-                    del vdis[key]
-                    progress = True
-                    self.meta.commit(doc)
-        self.meta.commit(doc)
-
-    @staticmethod
-    def _forget_snapshot(doc, key):
-        """A segment is still needed after its snapshot is gone, if an older
-        snapshot remains. shortcut: such segments are not merged, fine for a
-        few snapshots per disk; merge them if hundreds become normal."""
-        for rec in doc["vdis"].values():
-            for seg in rec["segs"]:
-                if seg["snap"] == key:
-                    seg["snap"] = None
-            while rec["segs"] and rec["segs"][0]["snap"] is None:
-                rec["segs"].pop(0)
-
-    def switch_log(self, doc, key, new):
-        """Makes new the disk's current log, also on the host that has it open.
-
-        Each host answers only when nothing there uses an older log. Until all have,
-        or the one using the disk has, new is "unsure" and the space of older logs
-        stays reserved ("leaked").
-        shortcut: if the disk is deleted before that, the space is lost, 1 MiB per
-        512 GiB of disk; clean it up if hosts are often down for long.
-        """
-        rec = doc["vdis"][key]
-        old, rec["log"] = rec["log"], new
-        trusted = old and old["off"] not in doc["unsure"]
-        if old:
-            doc["leaked"].append(dict(old, vdi=key))
-        self.meta.commit(doc)
-        _, sure = pool.ask_hosts("switch", self.sr, key)
-        if sure:
-            doc["leaked"] = [g for g in doc["leaked"] if g["vdi"] != key]
-        # Without an answer from every host: one marks a log before use and then
-        # looks again which one is current, so if the old log is clean after the
-        # commit, nobody writes with it any more.
-        if new and (sure or trusted and self.meta.is_clean(old)):
-            doc["unsure"].remove(new["off"])
-        self.meta.commit(doc)
-
-    def check_space(self):
-        free = self.array.pool_space()
-        limit = int(self.conf.get("min_free_gib", MIN_FREE_GIB))
-        if free < limit * GIB:
-            raise VolumeError("pool %s has %d GiB free, below min_free_gib=%d" % (
-                self.conf["pool"], free // GIB, limit))
-
-    def reserve(self, doc, **fields):
-        """A pending record for a new array volume. Commit it before creating that."""
-        self.check_space()
-        key = str(uuid.uuid4())
-        rec = {"name": "", "description": "", "size": 0, "rw": True, "keys": {},
-               "parent": None, "cbt": False, "log": None, "segs": [], "copy": None,
-               "incoming": None, "sharable": False, "uuid": None,
-               "deleted": False, "nodata": False, "pending": True, "wwn": None,
-               "vol": msa.volume_name(self.sr, key)}
-        rec.update(fields)
-        doc["vdis"][key] = rec
-        return key, rec
-
-    def add(self, doc, make, **fields):
-        """Creates an array volume and its record, in crash-safe steps."""
-        key, rec = self.reserve(doc, **fields)
-        self.meta.commit(doc)
-        # If this fails, a later collect() cleans up. Not now: after a timeout the
-        # array may still be busy creating the volume.
-        make(key, rec["vol"])
-        rec["wwn"] = self.array.protect(rec["vol"]).wwn
-        rec["pending"] = False
-        self.meta.commit(doc)
-        return self.describe(key, rec)
-
-    def expand(self, rec, size):
-        actual = self.array.verify(rec["vol"], rec["wwn"]).size
-        if actual < size:
-            self.array.expand(rec["vol"], size - actual)
-            if self.array.verify(rec["vol"], rec["wwn"]).size < size:
-                raise VolumeError("the array did not expand the volume")
-
-    @staticmethod
-    def swap(doc, key, new_key):
-        """Two disks trade volumes. The second one is then deleted."""
-        rec, new = doc["vdis"][key], doc["vdis"][new_key]
-        for r in doc["vdis"].values():
-            if r["parent"] == key:  # the array's snapshots stay with the old volume
-                r["parent"] = new_key
-        for field in ("vol", "wwn", "parent", "size"):
-            rec[field], new[field] = new[field], rec[field]
-        new.update(pending=False, deleted=True)
-
-    def grow_log(self, doc, key, size):
-        """Continues change tracking for a larger disk. Comes before the growth or
-        with it, as a log must never be smaller than the volume. The older logs
-        still count for the older, smaller area."""
-        rec = doc["vdis"][key]
-        if rec["log"]:
-            new = self.meta.new_log(doc, size)
-            if rec["segs"]:
-                rec["segs"].append({"snap": None, "log": new})
-            self.switch_log(doc, key, new)
-
-
 def changes(fn):
     """Runs on the pool master, one at a time per SR. XAPI already sends most
     calls there, but not those it makes while starting a reset-on-boot VM."""
     @functools.wraps(fn)
     def wrapper(self, dbg, sr, *args):
-        if not pool.is_master():
-            return pool.on_master(type(self).__name__, fn.__name__, sr, args)
+        if not cluster.is_master():
+            return cluster.on_master(type(self).__name__, fn.__name__, sr, args)
         with host.lock(sr):
             return fn(self, Store(sr), *args)
     return wrapper
@@ -242,30 +63,16 @@ def changes(fn):
 class Volumes(api.Volume_skeleton):
 
     def stat(self, dbg, sr, key):
-        store = Store(sr)
-        try:
-            return store.describe(key, store.record(store.meta.load(), key))
-        except (OSError, MetaError):
-            # Without an answer, xapi does not close the disk of a VM that is stopped.
-            st = host.load_json(disk.Disk(store, key).path)
-            if st and "info" in st:
-                return st["info"]
-            raise
+        return workarounds.stat(Store(sr), key)
 
     @changes
     def create(self, store, name, description, size, sharable):
         size = max(size + msa.PAGE - 1, msa.PAGE) // msa.PAGE * msa.PAGE
         doc = store.meta.load()
-        fixed = None
-        if name == BACKUP:  # xe-restore-metadata looks for this uuid, in any pool
-            fixed = str(uuid.uuid5(uuid.UUID("e93e0639-2bdb-4a59-8b46-352b3f408c19"),
-                                   store.sr))
-            if any(r["uuid"] == fixed and not r["deleted"] and not r["pending"]
-                   for r in doc["vdis"].values()):
-                fixed = None
         return store.add(doc, lambda key, vol: store.array.create(vol, size),
                          name=name, description=description, size=size,
-                         sharable=sharable, uuid=fixed)
+                         sharable=sharable,
+                         uuid=workarounds.uuid_of_new_disk(store, doc, name))
 
     @changes
     def destroy(self, store, key):
@@ -278,8 +85,7 @@ class Volumes(api.Volume_skeleton):
             store.switch_log(doc, key, None)
         store._forget_snapshot(doc, key)
         store.meta.commit(doc)
-        if rec["rw"]:  # a failed move may have left it open, see Receiver.run()
-            pool.ask_hosts("give_up", store.sr, key)
+        workarounds.close_before_delete(store, key, rec)
         store.collect(doc)
 
     @changes
@@ -362,7 +168,7 @@ class Volumes(api.Volume_skeleton):
         try:
             # Opening the disk now cancels this, but a host may have it open already:
             # xapi forgets a resize when it restarts, and then allows both.
-            in_use, sure = pool.ask_hosts("attached", store.sr, key)
+            in_use, sure = cluster.ask_hosts("attached", store.sr, key)
             if in_use or not sure:
                 raise VolumeError("the disk is in use, or a host did not answer")
             new["wwn"] = store.array.copy(rec["vol"], new["vol"]).wwn
@@ -519,7 +325,7 @@ class Volumes(api.Volume_skeleton):
         logs = [seg["log"] for seg in base["segs"][first:last + 1]]
         live, flushed = base["log"], False
         if live in logs and not store.meta.is_clean(live):  # open, or a host crashed
-            flushed, _ = pool.ask_hosts("flush_log", store.sr, base_key, live)
+            flushed, _ = cluster.ask_hosts("flush_log", store.sr, base_key, live)
         bits = 0
         for item in logs:
             bits |= store.meta.bitmap(doc, item, flushed and item == live)
@@ -557,7 +363,7 @@ class SRs(api.SR_skeleton):
             volume = array.volumes().get(name)
             if volume is None:
                 raise host.HostError("it was deleted")
-            for path in glob.glob(disk.sr_dir("*") + "/sr.json"):
+            for path in glob.glob(host.sr_dir("*") + "/sr.json"):
                 attached = host.load_json(path)
                 if attached and attached["meta_wwn"] == volume.wwn:
                     # connect() might repair its mapping, which interrupts it
@@ -607,7 +413,7 @@ class SRs(api.SR_skeleton):
             device = host.connect(array, vol, meta.wwn)
             if Meta(device).load()["sr"]["uuid"] != sr:
                 raise VolumeError("%s belongs to another SR" % vol)
-            path = disk.sr_dir(sr) + "/sr.json"
+            path = host.sr_dir(sr) + "/sr.json"
             # Later, a disk that is mapped but not open is about to be opened.
             mapped = () if os.path.exists(path) else host.mapped(array)
             host.save_json(path, dict(conf, meta_device=device, meta_wwn=meta.wwn))
@@ -622,13 +428,13 @@ class SRs(api.SR_skeleton):
                         host.disconnect(array, rec["vol"], rec["wwn"])
                     except (msa.ArrayError, host.HostError) as e:
                         log.warning("left %s mapped: %s", rec["vol"], e)
-            if pool.is_master() and not at_boot:  # another host may be the master now
+            if cluster.is_master() and not at_boot:  # another host may be the master now
                 store.collect(doc)
         return sr
 
     @staticmethod
     def _open_disks(sr):
-        return [f[:-5] for f in os.listdir(disk.sr_dir(sr))
+        return [f[:-5] for f in os.listdir(host.sr_dir(sr))
                 if f.endswith(".json") and f != "sr.json"]
 
     def detach(self, dbg, sr):
@@ -640,7 +446,7 @@ class SRs(api.SR_skeleton):
             if self._open_disks(sr):
                 raise VolumeError("disks of this SR are still attached")
             host.disconnect(store.array, msa.meta_name(sr), store.conf["meta_wwn"])
-            os.unlink(disk.sr_dir(sr) + "/sr.json")
+            os.unlink(host.sr_dir(sr) + "/sr.json")
 
     def destroy(self, dbg, sr):
         with host.lock(sr), host.lock(msa.meta_name(sr)):
@@ -652,7 +458,7 @@ class SRs(api.SR_skeleton):
             vol, wwn = msa.meta_name(sr), store.conf["meta_wwn"]
             host.disconnect(store.array, vol, wwn)
             store.array.delete(vol, wwn, False)
-            os.unlink(disk.sr_dir(sr) + "/sr.json")
+            os.unlink(host.sr_dir(sr) + "/sr.json")
 
     def stat(self, dbg, sr):
         store = Store(sr)

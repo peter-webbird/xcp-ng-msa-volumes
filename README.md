@@ -212,7 +212,8 @@ original after a move that failed.
   host, XAPI also leaves the VM without the disk; the original is intact, attach it again.
 - The closing and the check use internals of XAPI, which an update may change; moves with
   the VM off then fail. XAPI's own fix (xapi-project/xen-api#7334) was in no release in
-  December 2026. Once XCP-ng has it, `pool.close_moved()` can go.
+  December 2026. Once XCP-ng has it, the [workaround](#workarounds)
+  `moved-disk-stays-open` can go.
 
 ### Warm migration
 
@@ -249,6 +250,52 @@ it. With the setting, it worked in the lab.
 
 Logs are in `/var/log/SMlog`, marked `SMAPIv3`. On XCP-ng 9 there is no such file; use
 `journalctl -t SMAPIv3`.
+
+## How it is built
+
+The driver has the two parts of
+[XAPI's storage interface](https://xapi-project.github.io/xapi-storage/), SMAPIv3:
+
+| Files | |
+|---|---|
+| `volumes.py` | the *Volume* part: creates, deletes and snapshots disks on the array |
+| `disk.py`, `move.py` | the *Datapath* part: connects disks to VMs, and moves them to other SRs |
+| `store.py`, `meta.py` | what both share: the SR's records, kept on the array itself |
+| `array.py`, `host.py` | the array's management; this host's devices and tapdisk |
+| `cluster.py`, `plugin/msavol` | how the hosts of the pool talk to each other, through XAPI |
+| `workarounds.py`, `plugin/msavol-pre-migrate` | what is only there because of bugs elsewhere |
+
+The interface's documentation, a draft, advises against some things that the driver does:
+
+- **It needs XAPI for more than workarounds.** Only the host that runs a VM can switch its
+  disk's change log, so the pool master has to reach that host at each snapshot. XCP-ng's
+  own drivers do the same. XAPI also keeps the array's password. All of that is in
+  `cluster.py`.
+- **The Datapath part knows the SR's records**, because each disk is mapped to a host only
+  while it is in use there, and because of the change logs.
+- **Detaching a disk can fail**, if the disk is being moved and the copy is not complete.
+  Otherwise the original would be deleted.
+- **An SR with disks is not deleted**, instead of deleting them too.
+- **The SR always calls itself healthy.** XAPI 26.1.23 stops scanning an SR that does not.
+
+### Workarounds
+
+Each is one or a few functions in `msavol/workarounds.py`. To see whether one is still
+needed, add its name to `STANDARD` in that file on all hosts. The driver then does what it
+would without the bug. If the tests below and in the lab pass, delete it as the file says.
+
+| Name | Without it | Gone with |
+|---|---|---|
+| `moved-disk-stays-open` | **Data loss:** after moving a disk whose VM is off, XAPI deletes the new disk when it starts the next time | xapi-project/xen-api#7334 |
+| `change-log-lost` | **Wrong backups:** after an outage of the storage, an incremental backup can lack changes | a fix in blktap |
+| `late-attach` | A live migration kills the VM if the array's management does not answer | xenopsd opening disks before the VM stops |
+| `silent-give-up` | A move that XAPI gave up long ago can stop the VM later, or prevent snapshots | a fix in XAPI |
+| `stale-mirror` | A repeated live move to here can end with the VM stopped | a fix in XAPI |
+| `copies-stay-open` | After a toolstack restart during a move to here, the next move of the VM fails | a fix in XAPI |
+| `stat-before-close` | A VM's disk stays open if the VM is stopped while the storage is away | a fix in XAPI |
+| `tapdisk-sleeps` | A snapshot can pause a VM for up to 10 minutes | a fix in blktap |
+| `replica-read-only` | Replicas on other SRs cannot be written by Xen Orchestra | a fix in Xen Orchestra |
+| `backup-disk-uuid` | `xe-restore-metadata` needs `-o` to find the backup | a fix in XAPI |
 
 ## Lab
 
