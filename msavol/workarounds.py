@@ -3,7 +3,8 @@
 Each function here stands in for a simpler, standard behaviour, which is its first branch.
 That one is switched off. To see whether a workaround is still needed, put its name into
 STANDARD, then run tests/run.sh and the README's lab tests. When it is not, delete the
-function, and move the first branch to where the function is called.
+function, move the first branch to where the function is called, and delete what the
+heading says goes with it.
 
 Seen with XCP-ng 8.3 (XAPI 26.1.23, blktap 3.55.5). Some use internals of XAPI, so test
 them after every update.
@@ -34,38 +35,22 @@ TIMEOUT = 600  # seconds for another host to close a disk
 # and deletes the new disk. DATA LOSS.
 # Gone with: xapi-project/xen-api#7334, merged to feature/sxm-v3, in no release yet.
 
-def detach(d, domain):
-    """Datapath.detach. An error here makes XAPI give up the move, while the old disk
-    still exists."""
+def close_moved(d, domain):
+    """At the detach that ends such a move. An error here makes XAPI give it up, while the
+    old disk still exists. XAPI only closes the new disk when the old one is deactivated,
+    and here it leaves that out. If it has closed the new disk already, this does nothing."""
     if "moved-disk-stays-open" in STANDARD:
-        return d.detach(domain)
-    st, state = host.load_json(d.path), d.move.load()  # in this order
-    d.detach(domain)
-    # Did this end the move of a disk whose VM is off? In a live move, XAPI does this
-    # while the VM still writes. To give up a move, it may do it twice.
-    if domain.startswith("u0_mirror_") and st and domain in st["domains"] and \
-            state and state["complete"] and \
-            all(name.startswith("u0_") for name in st["active"]):
-        try:
-            if state["failed"] or not state["finished"]:
-                raise host.HostError("%s was opened during its move" % d.vdi)
-            _close_moved(d.store.sr, d.vdi, domain)  # calls deactivate()
-        except Exception as e:  # xapi may report something else
-            log.error("the move of %s is given up: %s", d.vdi, e)
-            raise
-
-
-def _close_moved(sr, vdi, domain):
-    """XAPI only closes the new disk when the old one is deactivated, and here it leaves
-    that out. If it has closed the new disk already, this does nothing."""
+        return
+    key = "%s/%s" % (d.store.sr, d.vdi)
     for dp in os.listdir(XAPI + "/xapi/storage-dps"):
         if "u0_" + dp.replace("-", "_") == domain:  # as XAPI names dom0's domains
-            _storage("VDI.deactivate", dbg=cluster.PLUGIN, dp=dp, sr=sr, vdi=vdi, vm="0")
+            _storage("VDI.deactivate", dbg=cluster.PLUGIN, dp=dp, sr=d.store.sr,
+                     vdi=d.vdi, vm="0")
     for name in ("send", "recv"):  # XAPI does not report if it failed
         with open("%s/storage_mirrors_%s.json" % (XAPI, name)) as f:
-            if "%s/%s" % (sr, vdi) in json.load(f):
-                raise RuntimeError("XAPI did not close the new disk of %s" % vdi)
-    log.info("%s was moved, and XAPI has closed the new disk", vdi)
+            if key in json.load(f):
+                raise RuntimeError("XAPI did not close the new disk of %s" % d.vdi)
+    log.info("%s was moved, and XAPI has closed the new disk", d.vdi)
 
 
 def _storage(method, **args):
@@ -87,6 +72,7 @@ def _storage(method, **args):
 # cannot go back to the other host. If that fails, the VM is lost.
 # Gone with: xenopsd's setting xenopsd-vbd-plug-unplug-legacy=false, once it is the
 # default. It opens them before the VM stops.
+# Goes with it: plugin/msavol-pre-migrate, "answers" in plugin/msavol.
 
 def connect(d, rec):
     """Maps a disk's volume to this host. Waits for the array if a VM waits for it."""
@@ -139,7 +125,8 @@ def migration_problem(vm_uuid):
                 continue
             sr = x.SR.get_uuid(x.VDI.get_SR(vdi))
             st = Move(sr, x.VDI.get_location(vdi)).load()
-            if not (st and st["complete"] and tasks & set(st["tasks"])):  # it stays
+            if not (st and st["complete"] and
+                    (tasks & set(st["tasks"]) or "silent-give-up" in STANDARD)):  # it stays
                 srs.add(sr)
     return next(filter(None, (cluster.call(target, "answers", [sr]) for sr in srs)), None)
 
@@ -149,6 +136,7 @@ def migration_problem(vm_uuid):
 # example because another disk's copy failed. The VM may then run on for months, and an
 # error at the end would kill it if it is about to go to another host.
 # Gone with: nothing known. XAPI would have to cancel what it started with Data.mirror.
+# Goes with it: "tasks" in move.py. migration_problem() uses them as well.
 
 def tasks_of_move(vdi):
     """When a live move away from here begins: XAPI's tasks behind it."""
@@ -185,6 +173,8 @@ def _moving_tasks(vdi):
 # which fails if a toolstack is just being restarted. They then stay open, and block the
 # next move of the same VM, as XAPI uses the same names again.
 # Gone with: nothing known. XAPI would have to clean up when it starts.
+# Goes with it: "give_up" in disk.py and plugin/msavol, Move.over(), host.opened_as() and
+# host.has_device().
 
 def receive_failed(d):
     """In the process that receives a disk, once its move has failed. It outlives the
@@ -255,6 +245,7 @@ def _close(d, st):
 # to the receiver of the first one, and XAPI does not notice.
 # Gone with: xapi-project/xen-api, to be reported ("MIRROR_FAILED ... earlier failed
 # mirror").
+# Goes with it: Receiver.connected.
 
 def check_writes_arrive(connected):
     """When XAPI starts the copy. It has made the VM's tapdisk connect before."""
@@ -313,6 +304,7 @@ def uuid_of_new_disk(store, doc, name):
 # Pause and close wait for the requests under way. But after the last one tapdisk can fall
 # asleep, for up to 10 minutes, with the guest waiting. Any other request wakes it.
 # Gone with: nothing known.
+# Goes with it: "meanwhile" of host.run().
 
 def tap_stop(command, pid, minor):
     if "tapdisk-sleeps" in STANDARD:
@@ -326,6 +318,7 @@ def tap_stop(command, pid, minor):
 # If the storage was away, tapdisk may close a change log without having written all of it,
 # and does not say so. An incremental backup would miss changes. DATA LOSS in backups.
 # Gone with: xcp-ng/blktap, to be reported.
+# Goes with it: host.dm_hold().
 
 def hold_log(name):
     """Before tapdisk closes a change log. Returns something for log_written()."""

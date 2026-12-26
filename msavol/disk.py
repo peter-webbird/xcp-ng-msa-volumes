@@ -181,6 +181,24 @@ class Disk:
         return moved
 
     def detach(self, domain):
+        """Fails if this ends the move of a disk whose VM is off, and the new disk lacks
+        something: XAPI would delete the old one next, and does not check that."""
+        st, move = host.load_json(self.path), self.move.load()  # in this order
+        self._detach(domain)
+        # In a live move, XAPI does this while the VM still writes. To give up a move, it
+        # may do it twice.
+        if domain.startswith("u0_mirror_") and st and domain in st["domains"] and \
+                move and move["complete"] and \
+                all(d.startswith("u0_") for d in st["active"]):
+            try:
+                if move["failed"] or not move["finished"]:
+                    raise host.HostError("%s was opened during its move" % self.vdi)
+                workarounds.close_moved(self, domain)  # calls deactivate()
+            except Exception as e:  # xapi may report something else
+                log.error("the move of %s is given up: %s", self.vdi, e)
+                raise
+
+    def _detach(self, domain):
         with host.lock(self.vdi):
             st = host.load_json(self.path)
             if st is None:

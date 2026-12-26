@@ -273,8 +273,8 @@ The interface's documentation, a draft, advises against some things that the dri
   `cluster.py`.
 - **The Datapath part knows the SR's records**, because each disk is mapped to a host only
   while it is in use there, and because of the change logs.
-- **Detaching a disk can fail**, if the disk is being moved and the copy is not complete.
-  Otherwise the original would be deleted.
+- **Closing or detaching a disk can fail**, if that ends the move of the disk, and the new
+  one lacks something. Otherwise XAPI would delete the original.
 - **An SR with disks is not deleted**, instead of deleting them too.
 - **The SR always calls itself healthy.** XAPI 26.1.23 stops scanning an SR that does not.
 
@@ -282,7 +282,8 @@ The interface's documentation, a draft, advises against some things that the dri
 
 Each is one or a few functions in `msavol/workarounds.py`. To see whether one is still
 needed, add its name to `STANDARD` in that file on all hosts. The driver then does what it
-would without the bug. If the tests below and in the lab pass, delete it as the file says.
+would without the bug. If the tests below and in the lab pass, delete it as the file says. Checks
+that keep an incomplete disk from being used are no workarounds, and stay.
 
 | Name | Without it | Gone with |
 |---|---|---|

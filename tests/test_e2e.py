@@ -876,13 +876,14 @@ class MovesOut(MoveOut):
             "failed": False, "complete": True, "progress": 1.0})
         self.assertNotIn(disk, self.closed())
         self.detach(self.XAPI)
-        self.assertEqual(self.closed().count(disk), 1)
+        self.assertEqual(self.closed().count(disk), 0 if self.standard else 1)
         self.assertEqual([other.data[n << 16] for n in range(1024)], expected)
         self.assertEqual(lab.contents(disk, 1024), expected)
         os.unlink("%s/nbd-%s" % (lab.dir, disk[:8]))
 
         # Xapi must give up the move then, or it deletes the new disk when it restarts.
-        for problem, error in (("no-xapi", "not running"), ("close-fails", "did not close")):
+        for problem, error in () if self.standard else (
+                ("no-xapi", "not running"), ("close-fails", "did not close")):
             _, operation = self.start(disk)
             self.assertTrue(self.wait(operation)["complete"])
             open("%s/%s" % (lab.dir, problem), "w").close()
@@ -1563,8 +1564,7 @@ class StandardMovesIn(MovesIn):
 class StandardMovesOut(MovesOut):
     number = 21
     standard = True
-    test_disk_of_a_vm_that_is_off = None  # these two are about the bugs
-    test_given_up_after_the_copy_was_complete = None
+    test_given_up_after_the_copy_was_complete = None  # about silent-give-up
 
 if __name__ == "__main__":
     unittest.main()
