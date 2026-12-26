@@ -17,6 +17,7 @@ if "MSAVOL_HOST" in os.environ:
     host.RUN = "%s/%s/run" % (LAB, NAME)
     host.KEPT = "%s/%s/etc" % (LAB, NAME)
     host.TAP_CTL = os.path.dirname(os.path.abspath(__file__)) + "/tap-ctl"
+    host.TAPDEV = LAB + "/tapdev"
     host.scsi_hosts = lambda: HOSTS[NAME]["scsi"]
     host.initiators = lambda: HOSTS[NAME]["initiators"]
     pool.is_master = lambda: HOSTS[NAME]["master"]

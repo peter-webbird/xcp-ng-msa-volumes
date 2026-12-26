@@ -1,9 +1,14 @@
 #!/bin/sh
-# Builds the package into $1 (default: the current directory).
+# Builds a package for each version of XCP-ng into $1 (default: the current directory).
 set -eu
 out=$(readlink -f "${1:-.}")
 src=$(readlink -f "$(dirname "$0")/..")
 top=$(mktemp -d)
-rpmbuild -bb --define "_topdir $top" --define "_rpmdir $out" --define "srcdir $src" \
-    "$src/rpm/xcp-ng-msa-volumes.spec"
+build() { # version of XCP-ng, of its Python
+    rpmbuild -bb --define "_topdir $top" --define "_rpmdir $out" --define "srcdir $src" \
+        --define "dist .xcpng$1" --define "lib /usr/lib/python$2/site-packages" \
+        "$src/rpm/xcp-ng-msa-volumes.spec"
+}
+build 8.3 3.6
+build 9.0 3.12
 rm -r "$top"

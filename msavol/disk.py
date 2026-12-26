@@ -110,13 +110,16 @@ class Disk:
             if domain not in st["domains"]:
                 st["domains"].append(domain)
             host.save_json(self.path, st)
+        nbd = "nbd:unix:%s:exportname=%s" % (
+            receiver(self.store.sr, domain) or
+            "/run/blktap-control/nbd%d.%d" % (st["pid"], st["minor"]), self.vdi)
         tapdev = host.TAPDEV + str(st["minor"])
-        nbd = receiver(self.store.sr, domain) or \
-            "/run/blktap-control/nbd%d.%d" % (st["pid"], st["minor"])
-        return [
-            ["XenDisk", {"backend_type": "vbd3", "params": tapdev, "extra": {}}],
-            ["BlockDevice", {"path": tapdev}],
-            ["Nbd", {"uri": "nbd:unix:%s:exportname=%s" % (nbd, self.vdi)}],
+        found = os.path.exists(tapdev)  # not on XCP-ng 9
+        return [  # in this order, as xapi's static-vdis takes the first it can use
+            ["XenDisk", {"backend_type": "vbd3", "params": tapdev if found else nbd,
+                         "extra": {}}],
+            *([["BlockDevice", {"path": tapdev}]] if found else []),
+            ["Nbd", {"uri": nbd}],
         ]
 
     def _connect(self, rec):

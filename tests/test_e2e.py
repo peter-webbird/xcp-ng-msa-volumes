@@ -84,6 +84,25 @@ class Case(unittest.TestCase):
 class Lifecycle(Case):
     number = 1
 
+    def test_xcp_ng_9_connects_vms_through_nbd(self):
+        lab = self.lab
+        disk = lab.create()
+        call = dict(uri="msa://%s/%s" % (lab.sr, disk), domain="1")
+        for flag in (False, True):
+            if flag:
+                open(lab.dir + "/xcp-ng-9", "w").close()
+            found = lab.call("a", "Datapath.attach", **call)["implementations"]
+            st = lab.disk_state("a", disk)
+            nbd = "nbd:unix:/run/blktap-control/nbd%d.%d:exportname=%s" % (
+                st["pid"], st["minor"], disk)
+            path = "%s/tapdev%d" % (lab.dir, st["minor"])
+            self.assertEqual(found.pop(0)[1]["params"], nbd if flag else path)
+            self.assertEqual(found, ([] if flag else [["BlockDevice", {"path": path}]]) +
+                             [["Nbd", {"uri": nbd}]])
+            lab.call("a", "Datapath.detach", **call)
+        os.unlink(lab.dir + "/xcp-ng-9")
+        lab.vol("destroy", disk)
+
     def test_whole_life(self):
         lab = self.lab
         meta_only = set(lab.array_state())
@@ -292,7 +311,7 @@ class SharedDisks(Case):
             found = lab.static("b", "Datapath.attach", uri, "0")["implementations"]
             lab.static("b", "Datapath.activate", uri, "0")
             path = dict((k, v) for k, v in found)["BlockDevice"]["path"]
-            self.assertTrue(path.startswith("/dev/"))
+            self.assertTrue(os.path.exists(path))
             return uri, lab.guest("b", disk)
 
         uri, guest = attach()  # when HA is enabled

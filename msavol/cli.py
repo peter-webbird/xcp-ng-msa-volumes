@@ -43,7 +43,7 @@ class Plugin(plugin.Plugin_skeleton):
             "required_cluster_stack": []}
 
     def diagnostics(self, dbg):
-        return "See /var/log/SMlog"
+        return "See /var/log/SMlog, on XCP-ng 9 journalctl -t SMAPIv3"
 
 
 def _disk(uri):

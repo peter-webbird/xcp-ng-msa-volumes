@@ -269,7 +269,7 @@ class Move:
         self.start("receive")
         while not self.load()["ready"]:
             if not self.running():
-                raise host.HostError("cannot receive %s, see SMlog" % self.vdi)
+                raise host.HostError("cannot receive %s, see the log" % self.vdi)
             time.sleep(0.05)
         host.leave_service_cgroup(self.load()["pid"])  # see Receiver.run()
         return self.socket + ".fd"

@@ -144,6 +144,21 @@ class Copies(unittest.TestCase):
         self.assertEqual(a.copy_state(name, "600d"), "failed")
 
 
+class Cgroups(unittest.TestCase):
+    def test_tapdisk_leaves_the_service(self):
+        """XCP-ng 8.3 has cgroup v1, and 9 has v2."""
+        with tempfile.TemporaryDirectory() as root, \
+                mock.patch.object(host, "CGROUPS", root + "/"), \
+                mock.patch("subprocess.call"):
+            for group in ("", "systemd/", "systemd/control.slice/forkexecd.service/"):
+                os.makedirs(root + "/" + group, exist_ok=True)
+                path = root + "/" + group + "cgroup.procs"
+                open(path, "w").close()
+                host.leave_service_cgroup(7)
+                with open(path) as f:
+                    self.assertEqual(f.read(), "7", group)
+
+
 class Mappings(unittest.TestCase):
     """The replies are cut down from a real MSA 2060 (firmware IN210P003)."""
 

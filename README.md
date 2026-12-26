@@ -12,7 +12,8 @@ includes Xen Orchestra's backup, replication, restore and warm migration, outage
 crashes, toolstack restarts and a full pool. Its array
 commands work on a real MSA 2060 (firmware IN210P003). The two have never been used
 together. **Not tested yet:** real hosts with a real MSA, Fibre Channel, three
-hosts, HVM VMs such as Windows (the lab's were PV), and runs of days.
+hosts, HVM VMs such as Windows (the lab's were PV), and runs of days. XCP-ng 9.0 Alpha is
+meant to work, but has not been tried yet.
 
 ## What works
 
@@ -71,10 +72,11 @@ Things to know before choosing it:
 
 ## Install
 
-Build the package with `rpm/build.sh` on any Linux machine that has `rpmbuild`. Then,
-on every host of the pool:
+Build the packages with `rpm/build.sh` on any Linux machine that has `rpmbuild`. Then,
+on every host of the pool, install the one for its version of XCP-ng (`xcpng8.3` or
+`xcpng9.0`):
 
-    yum install ./xcp-ng-msa-volumes-0.1-1.noarch.rpm
+    yum install ./xcp-ng-msa-volumes-0.1-1.xcpng8.3.noarch.rpm
     xe-toolstack-restart
 
 If the pool also uses XOSTOR, do not restart the toolstack while snapshots, backups or moves
@@ -245,7 +247,8 @@ it. With the setting, it worked in the lab.
   pauses it for a moment on its own host. If that is interrupted, the host resumes
   the disk after 10 seconds.
 
-Logs are in `/var/log/SMlog`, marked `SMAPIv3`.
+Logs are in `/var/log/SMlog`, marked `SMAPIv3`. On XCP-ng 9 there is no such file; use
+`journalctl -t SMAPIv3`.
 
 ## Lab
 

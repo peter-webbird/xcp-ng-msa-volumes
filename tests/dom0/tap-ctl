@@ -127,7 +127,11 @@ def main():
             fcntl.flock(f, fcntl.LOCK_EX)
             f.write("x")
             f.flush()
-            print("/dev/xen/blktap-2/tapdev%d" % f.tell())
+            if os.path.exists(LAB + "/xcp-ng-9"):
+                print("/run/blktap-control/tapdisk/tapdisk-%d" % f.tell())
+            else:
+                open(LAB + "/tapdev%d" % f.tell(), "w").close()
+                print("/dev/xen/blktap-2/tapdev%d" % f.tell())
     elif command == "open":
         call(pid, "open", opts["-a"].split(":", 1)[1], "-R" in opts, opts.get("-C"))
     elif command == "unpause":

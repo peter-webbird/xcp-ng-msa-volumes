@@ -1,7 +1,7 @@
 # Build: rpm/build.sh
 Name:      xcp-ng-msa-volumes
 Version:   0.1
-Release:   1
+Release:   1%{dist}
 Summary:   XCP-ng storage driver with one thin HPE MSA volume per VM disk
 License:   LGPL-2.1
 BuildArch: noarch
@@ -16,10 +16,10 @@ A SMAPIv3 plugin. Disks, snapshots and clones are volumes of an HPE MSA array,
 so snapshots only use the space of the blocks that change.
 
 %install
-sh %{srcdir}/install.sh %{buildroot} /usr/lib/python3.6/site-packages
+sh %{srcdir}/install.sh %{buildroot} %{lib}
 
 %files
-/usr/lib/python3.6/site-packages/msavol
+%{lib}/msavol
 /etc/xapi.d/plugins/msavol
 /etc/xapi.d/vm-pre-migrate/50-msavol
 /usr/libexec/xapi-storage-script/msavol-plugin

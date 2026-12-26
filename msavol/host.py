@@ -307,7 +307,8 @@ def dm_remove(name):
 # -- tapdisk ---------------------------------------------------------------
 
 TAP_CTL = "/usr/sbin/tap-ctl"
-TAPDEV = "/dev/xen/blktap-2/tapdev"
+TAPDEV = "/dev/xen/blktap-2/tapdev"  # not on XCP-ng 9
+CGROUPS = "/sys/fs/cgroup/"
 
 
 def leave_service_cgroup(pid):
@@ -316,13 +317,15 @@ def leave_service_cgroup(pid):
     with contextlib.suppress(OSError):
         subprocess.call(["/usr/bin/cgclassify", str(pid)],
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    root = "/sys/fs/cgroup/systemd/"
-    for group in ("control.slice/forkexecd.service/", ""):
+    # The last one is for XCP-ng 9, with cgroup v2. Its own tapdisks are there, too.
+    for group in ("systemd/control.slice/forkexecd.service/", "systemd/", ""):
+        path = CGROUPS + group + "cgroup.procs"
         try:
-            _write(root + group + "cgroup.procs", str(pid))
-            return
+            if os.path.exists(path):
+                _write(path, str(pid))
+                return
         except OSError as e:
-            log.debug("cgroup %s: %s", group, e)
+            log.debug("%s: %s", path, e)
     log.warning("process %s would not survive a xapi-storage-script restart", pid)
 
 
@@ -330,7 +333,7 @@ def tap_create():
     pid = int(run(TAP_CTL, "spawn"))
     try:
         leave_service_cgroup(pid)
-        minor = int(run(TAP_CTL, "allocate").rsplit("tapdev", 1)[1])
+        minor = int(re.search(r"\d+$", run(TAP_CTL, "allocate")).group())
         try:
             run(TAP_CTL, "attach", "-p", pid, "-m", minor)
         except HostError:
