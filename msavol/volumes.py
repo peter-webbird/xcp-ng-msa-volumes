@@ -471,8 +471,9 @@ class SRs(api.SR_skeleton):
         # The pool is shared, so "total" is what this SR has plus what is left.
         return {"sr": info["uuid"], "uuid": info["uuid"], "name": info["name"],
                 "description": info["description"], "free_space": free,
-                "total_space": used + free, "datasources": [], "clustered": True,
-                "health": ["Healthy", ""]}
+                "total_space": used + free, "datasources": [],
+                "clustered": False,  # that is for clustered local storage
+                "health": ["Healthy", ""]}  # xapi does not scan an SR that is not
 
     def ls(self, dbg, sr):
         store = Store(sr)
