@@ -53,6 +53,7 @@ REQUESTS = 8  # as many as tapdisk's NBD server takes at once
 # which may take days. Patient, as a slow moment must not cost that, or a stopped VM.
 # A broken connection is noticed without this.
 TIMEOUT = 600
+RECONNECT = 10  # seconds for the VM's tapdisk to be back, in case it is just paused
 WRITE, DISCONNECT = 1, 2
 OPTION = struct.Struct(">8sII")
 REQUEST = struct.Struct(">IHH8sQI")
@@ -424,11 +425,15 @@ class Receiver:
         self.written = {}
         self.full = (1 << MIB // SECTOR) - 1
         self.failed = threading.Event()
-        self.connected = False  # the VM's tapdisk, at least once
+        self.connected = threading.Event()  # the VM's tapdisk is, now
 
     def _vm_opens(self, name):
-        self.connected = True
+        self.connected.set()
         self.move.update(closed=False)
+
+    def _vm_closes(self):
+        self.connected.clear()
+        self.move.update(closed=True)
 
     def _fail(self):
         self.move.update(failed=True)
@@ -498,7 +503,7 @@ class Receiver:
                 self.cond.wait_for(lambda: not self.busy)
                 # Xapi has made tapdisk connect before it copies. After a failed move, that
                 # may have gone to the earlier disk. At the end the VM would be lost.
-                if not self.connected:
+                if not self.connected.wait(RECONNECT):
                     raise host.HostError("the VM's writes do not arrive")
                 base = Disk(self.disk.store, vdi)
                 self.move.update(base=vdi)  # first, as it is what ends the next step
@@ -531,7 +536,7 @@ class Receiver:
         self.move.update(ready=True)
         threading.Thread(target=self._accept, daemon=True, args=(
             sockets[0], self._passed, self._vm_opens, self.write_vm,
-            lambda: self.move.update(closed=True), True)).start()
+            self._vm_closes, True)).start()
         threading.Thread(target=self._accept, daemon=True, args=(
             sockets[1], lambda conn: conn, self.use_base, self.write_base,
             lambda: None, False)).start()
