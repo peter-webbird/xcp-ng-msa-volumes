@@ -195,8 +195,9 @@ class Sim:
         put(path + "/enable", "1")
 
     def _unexport(self, name, v):
-        os.rmdir(self._backstore(name))
-        run("udevadm", "settle", "--timeout=10")
+        with contextlib.suppress(FileNotFoundError):  # an earlier try got this far
+            os.rmdir(self._backstore(name))
+        subprocess.run(["udevadm", "settle", "--timeout=10"])  # late on a busy machine
         run("dmsetup", "remove", "--retry", self._dm(v))
 
     def close(self):
