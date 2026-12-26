@@ -96,7 +96,10 @@ class Disk:
                           "log": None, "paused": False, "move_log": None,
                           "info": self.store.describe(self.vdi, rec)}
                     host.save_json(self.path, st)
-                    host.show_disk(self.store.sr, st["info"]["uuid"], device)
+                    # Not the copy in a move: the moved disk gets its volume later, and
+                    # xcp-rrdd-iostat keeps the first name that it finds for a device.
+                    if not domain.startswith("CP"):
+                        host.show_disk(self.store.sr, st["info"]["uuid"], device)
             if domain not in st["domains"]:
                 st["domains"].append(domain)
             host.save_json(self.path, st)
@@ -107,7 +110,7 @@ class Disk:
         found = os.path.exists(tapdev)  # not on XCP-ng 9
         return [  # in this order, as xapi's static-vdis takes the first it can use
             ["XenDisk", {"backend_type": "vbd3", "params": tapdev if found else nbd,
-                         "extra": {}}],
+                         "extra": {"vdi-uuid": st["info"]["uuid"]}}],  # see show_disk()
             *([["BlockDevice", {"path": tapdev}]] if found else []),
             ["Nbd", {"uri": nbd}],
         ]

@@ -369,7 +369,10 @@ def tap_open(pid, minor, device, read_only, log_path):
 
 def show_disk(sr, uuid, device):
     """For XAPI's graphs of disks and SRs. It finds the disk of a tapdisk by the device it
-    has open, through links as sm makes them. device is None when the disk is closed."""
+    has open, through links as sm makes them, and the disk's VM by the "extra" in the reply
+    of Disk.attach(). device is None when the disk is closed."""
+    # shortcut: without multipathing the device is /dev/sdX, and a disk that gets the letter
+    # of an earlier one has no graphs for a while; give tapdisk a path by WWN if that matters
     link = "%s/%s/%s" % (STATISTICS, sr, uuid)
     with contextlib.suppress(OSError):  # never as important as the disk
         os.makedirs(os.path.dirname(link), exist_ok=True)

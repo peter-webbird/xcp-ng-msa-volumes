@@ -1,5 +1,6 @@
 """Drives the installed plugin the way xapi does, on simulated hardware."""
 import array
+import glob
 import json
 import os
 import random
@@ -99,7 +100,9 @@ class Lifecycle(Case):
             nbd = "nbd:unix:/run/blktap-control/nbd%d.%d:exportname=%s" % (
                 st["pid"], st["minor"], disk)
             path = "%s/tapdev%d" % (lab.dir, st["minor"])
-            self.assertEqual(found.pop(0)[1]["params"], nbd if flag else path)
+            self.assertEqual(found.pop(0), ["XenDisk", {
+                "backend_type": "vbd3", "params": nbd if flag else path,
+                "extra": {"vdi-uuid": lab.vol("stat", disk)["uuid"]}}])
             self.assertEqual(found, ([] if flag else [["BlockDevice", {"path": path}]]) +
                              [["Nbd", {"uri": nbd}]])
             lab.call("a", "Datapath.detach", **call)
@@ -1028,7 +1031,7 @@ class MoveIn(Case):
         self.call("detach", disk, domain)
 
     def closed(self, *disks):
-        deadline = time.time() + 10
+        deadline = time.time() + 30  # it runs several programs, on a busy machine
         while [d for d in disks if os.path.exists("%s/b/run/%s/%s.json" % (
                 self.lab.dir, self.lab.sr, d))]:
             self.assertLess(time.time(), deadline)
@@ -1211,6 +1214,7 @@ class BarelyBegunMovesIn(MoveIn):
         volumes = set(lab.array_state())
         leaf, base, dummy, vm = self.start()
         self.call("attach", base, "CP123abc")
+        self.assertFalse(glob.glob(lab.dir + "/b/phy/*/" + base))
         vm.sock.close()
         self.closed(leaf, base)
         # Tapdisk still sends the writes to the disk of an earlier move, on another host.
