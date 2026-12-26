@@ -15,10 +15,10 @@ together. **Not tested yet:** real hosts with a real MSA, Fibre Channel, three
 hosts, HVM VMs such as Windows (the lab's were PV), and runs of days.
 
 **XCP-ng 9.0 Alpha:** on two hosts, starting, stopping, restarts, snapshots, live migration,
-moves and graphs passed. **Backups with Xen Orchestra and `xe vdi-export` fail there**, on
+moves, graphs, lost paths and a full pool passed. **Backups with Xen Orchestra and `xe vdi-export` fail there**, on
 December 2026's Alpha, for every SR whose disks are not VHD or QCOW2, also XCP-ng's own: XAPI
-asks tapdisk which blocks are in use, and tapdisk cannot say. That needs a fix in XCP-ng. Two
-paths, outages, a full pool and HA have not been tried on 9.0.
+asks tapdisk which blocks are in use, and tapdisk cannot say. That needs a fix in XCP-ng. HA
+has not been tried on 9.0.
 
 ## What works
 
