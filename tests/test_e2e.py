@@ -1209,11 +1209,17 @@ class BarelyBegunMovesIn(MoveIn):
         vm.sock.close()
         self.closed(leaf, base)
         # Tapdisk still sends the writes to the disk of an earlier move, on another host.
-        leaf2, base2, dummy2, unused = self.start(connect=lambda sock: sock)
-        with self.assertRaisesRegex(move.host.HostError, "closed the connection"):
-            self.copier(base2)
-        self.closed(leaf2, base2)
-        unused.close()
+        more = []
+        for connect in (lambda sock: sock, lambda sock: move.Client(sock, b"").sock):
+            leaf2, base2, dummy2, sock = self.start(connect=connect)
+            if more:  # it was connected, but is not any more
+                sock.sendall(self.bye)
+                time.sleep(0.5)
+            with self.assertRaisesRegex(move.host.HostError, "closed the connection"):
+                self.copier(base2)
+            self.closed(leaf2, base2)
+            sock.close()
+            more += [dummy2, leaf2, base2]
         lone = lab.create()
         for method in ("attach", "activate"):
             self.call(method, lone, "MIR456def")
@@ -1236,7 +1242,7 @@ class BarelyBegunMovesIn(MoveIn):
         lab.vol("destroy", used)  # only a move's disks are closed
         self.assertEqual(lab.disk_state("b", used)["active"], ["1"])
         lab.unplug("b", used)
-        for disk in (dummy, leaf, base, dummy2, leaf2, base2, copy):
+        for disk in [dummy, leaf, base, copy] + more:
             lab.vol("destroy", disk)
         self.assertEqual(set(lab.array_state()), volumes)
 

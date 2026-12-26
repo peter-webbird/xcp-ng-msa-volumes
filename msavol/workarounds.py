@@ -244,17 +244,22 @@ def _close(d, st):
 
 
 # -- stale-mirror ------------------------------------------------------------------
-# After a failed live move, the source's tapdisk may send the VM's writes of the next try
-# to the receiver of the first one, and XAPI does not notice.
+# After a failed or cancelled live move, the source's tapdisk may send the VM's writes of
+# the next try to the receiver of the first one, and XAPI does not notice. Seen in the lab:
+# with another driver the move then succeeds, and the new disk lacks them. This driver would
+# refuse the new disk, but only at the end, when the VM has been stopped.
 # Gone with: xapi-project/xen-api, to be reported ("MIRROR_FAILED ... earlier failed
 # mirror").
 # Goes with it: Receiver.connected.
+
+RECONNECT = 10  # seconds for the VM's tapdisk to be back, in case it is just paused
+
 
 def check_writes_arrive(connected):
     """When XAPI starts the copy. It has made the VM's tapdisk connect before."""
     if "stale-mirror" in STANDARD:
         return
-    if not connected:  # at the end, the VM would be lost
+    if not connected.wait(RECONNECT):
         raise host.HostError("the VM's writes do not arrive")
 
 

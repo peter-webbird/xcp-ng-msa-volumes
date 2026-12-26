@@ -417,11 +417,15 @@ class Receiver:
         self.written = {}
         self.full = (1 << MIB // SECTOR) - 1
         self.failed = threading.Event()
-        self.connected = False  # the VM's tapdisk, at least once
+        self.connected = threading.Event()  # the VM's tapdisk is, now
 
     def _vm_opens(self, name):
-        self.connected = True
+        self.connected.set()
         self.move.update(closed=False)
+
+    def _vm_closes(self):
+        self.connected.clear()
+        self.move.update(closed=True)
 
     def _fail(self):
         self.move.update(failed=True)
@@ -520,7 +524,7 @@ class Receiver:
         self.move.update(ready=True)
         threading.Thread(target=self._accept, daemon=True, args=(
             sockets[0], self._passed, self._vm_opens, self.write_vm,
-            lambda: self.move.update(closed=True), True)).start()
+            self._vm_closes, True)).start()
         threading.Thread(target=self._accept, daemon=True, args=(
             sockets[1], lambda conn: conn, self.use_base, self.write_base,
             lambda: None, False)).start()
