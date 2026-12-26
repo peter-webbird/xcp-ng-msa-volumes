@@ -186,9 +186,14 @@ block tracking, so switch that off first.
   arrive completely cannot be started; delete it, the original is still there.
   XAPI leaves such disks open if the toolstack restarted meanwhile. The driver then closes
   them itself.
-- After a move that failed, the next one of the same VM may fail with `MIRROR_FAILED`. In the
-  lab, a toolstack restart of the VM's host helped (tried once). Not while snapshots,
-  backups or other moves run or have just ended: XOSTOR once lost recent data that way.
+- After a move that failed or was cancelled, the next one of the same VM may fail too, with
+  `MIRROR_FAILED` or a long error that does not say why. The driver refuses
+  it if the VM's writes do not arrive, see `stale-mirror` [below](#workarounds). The VM runs
+  on with all its data. In the lab, the try after that worked in two of three cases, and in the third after
+  switching the VM off and on. Other SRs may lack this check and lose
+  writes, so switch the VM off and on before a move to those.
+- Such a move also leaves disks on this SR: copies and their snapshots, attached to no VM. Nothing deletes them by itself. Delete them once the VM
+  runs well; its own disks are still on the old SR.
 - Rarely, XAPI gives two disks of a VM the same short name. The move is then refused with
   `several disks are being received`; move the disks one at a time.
 - In the lab, moves from XOSTOR to this SR paused the VM's writes for 5 to 9 seconds.
