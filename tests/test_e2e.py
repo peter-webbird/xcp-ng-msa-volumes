@@ -1010,12 +1010,13 @@ class MoveIn(Case):
                                  array.array("i", [theirs.fileno()]))])
         return leaf, base, dummy, connect(ours)
 
-    def copier(self, base):
+    def copier(self, base, connecting=lambda: None):
         for method in ("attach", "activate", "attach"):  # xapi asks twice
             reply = self.call(method, base, "CP123abc")
         uri = dict(reply["implementations"])["Nbd"]["uri"].split(":")
         sock = socket.socket(socket.AF_UNIX)
         sock.connect(uri[2])
+        connecting()
         return move.Client(sock, uri[3].split("=")[1].encode())
 
     def end(self, disk, domain):
@@ -1220,6 +1221,17 @@ class BarelyBegunMovesIn(MoveIn):
             self.closed(leaf2, base2)
             sock.close()
             more += [dummy2, leaf2, base2]
+        # But a move goes on if tapdisk is only paused just then.
+        leaf2, base2, dummy2, vm = self.start()
+        vm.sock.sendall(self.bye)
+        time.sleep(0.5)
+        copier = self.copier(base2, threading.Timer(
+            0.3, move.Client, (vm.sock, b"")).start)
+        copier.write(0, bytes(4096))
+        copier.settle()
+        vm.sock.close()
+        self.closed(leaf2, base2)
+        more += [dummy2, leaf2, base2]
         lone = lab.create()
         for method in ("attach", "activate"):
             self.call(method, lone, "MIR456def")
