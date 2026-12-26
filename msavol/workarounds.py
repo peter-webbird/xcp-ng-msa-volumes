@@ -2,9 +2,9 @@
 
 Each function here stands in for a simpler, standard behaviour, which is its first branch.
 That one is switched off. To see whether a workaround is still needed, put its name into
-STANDARD, then run tests/run.sh and the README's lab tests. When it is not, delete the
-function, move the first branch to where the function is called, and delete what the
-heading says goes with it.
+STANDARD on real hosts, and try what its heading describes; the simulation has the bugs
+built in. When it is not, delete the function, move the first branch to where the function
+is called, and delete what the heading says goes with it, and what the tests say of it.
 
 Seen with XCP-ng 8.3 (XAPI 26.1.23, blktap 3.55.5). Some use internals of XAPI, so test
 them after every update.
@@ -25,8 +25,6 @@ from msavol.meta import MetaError
 log = logging.getLogger("msavol")
 
 STANDARD = frozenset()  # names of the workarounds that are off
-XAPI = "/var/run/nonpersistent"  # where it keeps what it attached and moves
-TIMEOUT = 600  # seconds for another host to close a disk
 
 
 # -- moved-disk-stays-open ---------------------------------------------------------
@@ -34,6 +32,10 @@ TIMEOUT = 600  # seconds for another host to close a disk
 # keeps the move on record. When it starts the next time, it takes the move for unfinished
 # and deletes the new disk. DATA LOSS.
 # Gone with: xapi-project/xen-api#7334, merged to feature/sxm-v3, in no release yet.
+
+XAPI = "/var/run/nonpersistent"  # where it keeps what it attached and moves
+TIMEOUT = 600  # seconds for another host to close a disk
+
 
 def close_moved(d, domain):
     """At the detach that ends such a move. An error here makes XAPI give it up, while the
@@ -72,7 +74,8 @@ def _storage(method, **args):
 # cannot go back to the other host. If that fails, the VM is lost.
 # Gone with: xenopsd's setting xenopsd-vbd-plug-unplug-legacy=false, once it is the
 # default. It opens them before the VM stops.
-# Goes with it: plugin/msavol-pre-migrate, "answers" in plugin/msavol.
+# Goes with it: plugin/msavol-pre-migrate, also in install.sh and rpm/, and "answers" in
+# plugin/msavol.
 
 def connect(d, rec):
     """Maps a disk's volume to this host. Waits for the array if a VM waits for it."""
@@ -173,7 +176,7 @@ def _moving_tasks(vdi):
 # which fails if a toolstack is just being restarted. They then stay open, and block the
 # next move of the same VM, as XAPI uses the same names again.
 # Gone with: nothing known. XAPI would have to clean up when it starts.
-# Goes with it: "give_up" in disk.py and plugin/msavol, Move.over(), host.opened_as() and
+# Goes with it: "give_up" in disk.py and plugin/msavol, Move.over() and
 # host.has_device().
 
 def receive_failed(d):
@@ -259,6 +262,7 @@ def check_writes_arrive(connected):
 # XAPI calls Volume.stat before it closes a disk. Without an answer, it leaves the disk of
 # a stopped VM open.
 # Gone with: nothing known.
+# Goes with it: "info" in Disk.attach().
 
 def stat(store, vdi):
     """Volume.stat"""
@@ -318,7 +322,7 @@ def tap_stop(command, pid, minor):
 # If the storage was away, tapdisk may close a change log without having written all of it,
 # and does not say so. An incremental backup would miss changes. DATA LOSS in backups.
 # Gone with: xcp-ng/blktap, to be reported.
-# Goes with it: host.dm_hold().
+# Goes with it: host.dm_hold(), Disk._hold_log() and "held" in disk.py.
 
 def hold_log(name):
     """Before tapdisk closes a change log. Returns something for log_written()."""

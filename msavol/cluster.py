@@ -3,8 +3,6 @@
   - only the pool master changes an SR's records, and any host may be asked to
   - only the host that runs a VM can switch or flush its disk's change log
   - XAPI keeps the array's password
-
-To coordinate the hosts by other means, replace this module and plugin/msavol.
 """
 import contextlib
 import json

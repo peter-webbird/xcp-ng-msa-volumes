@@ -280,23 +280,24 @@ The interface's documentation, a draft, advises against some things that the dri
 
 ### Workarounds
 
-Each is one or a few functions in `msavol/workarounds.py`. To see whether one is still
-needed, add its name to `STANDARD` in that file on all hosts. The driver then does what it
-would without the bug. If the tests below and in the lab pass, delete it as the file says. Checks
-that keep an incomplete disk from being used are no workarounds, and stay.
+Each is one or a few functions in `msavol/workarounds.py`, with what is known about a fix.
+To see whether one is still needed, add its name to `STANDARD` in that file on all lab
+hosts. The driver then does what it would without the bug. If what the table describes no
+longer happens, delete the workaround as the file says. Checks that keep an incomplete disk
+from being used are no workarounds, and stay.
 
-| Name | Without it | Gone with |
-|---|---|---|
-| `moved-disk-stays-open` | **Data loss:** after moving a disk whose VM is off, XAPI deletes the new disk when it starts the next time | xapi-project/xen-api#7334 |
-| `change-log-lost` | **Wrong backups:** after an outage of the storage, an incremental backup can lack changes | a fix in blktap |
-| `late-attach` | A live migration kills the VM if the array's management does not answer | xenopsd opening disks before the VM stops |
-| `silent-give-up` | A move that XAPI gave up long ago can stop the VM later, or prevent snapshots | a fix in XAPI |
-| `stale-mirror` | A repeated live move to here can end with the VM stopped | a fix in XAPI |
-| `copies-stay-open` | After a toolstack restart during a move to here, the next move of the VM fails | a fix in XAPI |
-| `stat-before-close` | A VM's disk stays open if the VM is stopped while the storage is away | a fix in XAPI |
-| `tapdisk-sleeps` | A snapshot can pause a VM for up to 10 minutes | a fix in blktap |
-| `replica-read-only` | Replicas on other SRs cannot be written by Xen Orchestra | a fix in Xen Orchestra |
-| `backup-disk-uuid` | `xe-restore-metadata` needs `-o` to find the backup | a fix in XAPI |
+| Name | Without it |
+|---|---|
+| `moved-disk-stays-open` | **Data loss:** after moving a disk whose VM is off, XAPI deletes the new disk when it starts the next time |
+| `change-log-lost` | **Wrong backups:** after an outage of the storage, an incremental backup can lack changes |
+| `late-attach` | A live migration kills the VM if the array's management does not answer |
+| `silent-give-up` | A move that XAPI gave up long ago can stop the VM later, or prevent snapshots |
+| `stale-mirror` | A repeated live move to here can end with the VM stopped |
+| `copies-stay-open` | After a toolstack restart during a move to here, the next move of the VM fails |
+| `stat-before-close` | A VM's disk stays open if the VM is stopped while the storage is away |
+| `tapdisk-sleeps` | A snapshot can pause a VM for up to 10 minutes |
+| `replica-read-only` | Replicas on other SRs cannot be written by Xen Orchestra |
+| `backup-disk-uuid` | `xe-restore-metadata` needs `-o` to find the backup |
 
 ## Lab
 
