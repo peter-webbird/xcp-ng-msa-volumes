@@ -23,7 +23,7 @@ if "MSAVOL_HOST" in os.environ:
     disk.RESUME_AFTER = 3
     array.COPY_POLL = 0.1
     disk.UNMAP_AFTER = 1
-    move.BRIEF, move.TIMEOUT, move.RECONNECT = 1 << 20, 5, 1
+    move.BRIEF, move.TIMEOUT, move.RECONNECT = 1 << 20, 5, 2
 
     def away(owner, name, error, flag="/outage"):
         """With the file outage, this fails, as if the array were gone."""
