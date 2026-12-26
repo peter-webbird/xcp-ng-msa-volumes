@@ -96,6 +96,7 @@ class Disk:
                           "log": None, "paused": False, "move_log": None,
                           "info": self.store.describe(self.vdi, rec)}
                     host.save_json(self.path, st)
+                    host.show_disk(self.store.sr, st["info"]["uuid"], device)
             if domain not in st["domains"]:
                 st["domains"].append(domain)
             host.save_json(self.path, st)
@@ -216,6 +217,7 @@ class Disk:
             for path in glob.glob(host.dm_path("msavol-%s-*" % self.vdi)):
                 host.dm_remove(os.path.basename(path))  # if that failed before
             host.tap_free(st["pid"], st["minor"])
+            host.show_disk(self.store.sr, st["info"]["uuid"], None)
             os.unlink(self.path)
             try:
                 self.meta.load()  # fails at once if the storage is away

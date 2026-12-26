@@ -20,6 +20,7 @@ if "MSAVOL_HOST" in os.environ:
         HOSTS = json.load(f)
     host.RUN = "%s/%s/run" % (LAB, NAME)
     host.KEPT = "%s/%s/etc" % (LAB, NAME)
+    host.STATISTICS = "%s/%s/phy" % (LAB, NAME)
     host.TAP_CTL = os.path.dirname(os.path.abspath(__file__)) + "/tap-ctl"
     host.TAPDEV = LAB + "/tapdev"
     if os.path.exists(LAB + "/standard"):

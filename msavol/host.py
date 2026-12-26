@@ -15,6 +15,7 @@ import time
 log = logging.getLogger("msavol")
 
 RUN = "/var/run/msavol"
+STATISTICS = "/dev/sm/phy"
 KEPT = "/etc/msavol"  # passwords, see volumes._password()
 LUNS = range(64, 255)  # clear of hand-made mappings; some HBAs stop at 255
 SCSI_ID = "/usr/lib/udev/scsi_id"
@@ -364,6 +365,18 @@ def tap_open(pid, minor, device, read_only, log_path):
     if log_path:
         cmd += ["-C", log_path]
     run(*cmd)
+
+
+def show_disk(sr, uuid, device):
+    """For XAPI's graphs of disks and SRs. It finds the disk of a tapdisk by the device it
+    has open, through links as sm makes them. device is None when the disk is closed."""
+    link = "%s/%s/%s" % (STATISTICS, sr, uuid)
+    with contextlib.suppress(OSError):  # never as important as the disk
+        os.makedirs(os.path.dirname(link), exist_ok=True)
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(link)
+        if device:
+            os.symlink(device, link)
 
 
 def tap_alive(pid):

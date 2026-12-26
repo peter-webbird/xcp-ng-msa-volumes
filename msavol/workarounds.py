@@ -267,7 +267,7 @@ def check_writes_arrive(connected):
 # XAPI calls Volume.stat before it closes a disk. Without an answer, it leaves the disk of
 # a stopped VM open.
 # Gone with: nothing known.
-# Goes with it: "info" in Disk.attach().
+# Goes with it: "info" in Disk.attach(), except for its "uuid", which show_disk() needs.
 
 def stat(store, vdi):
     """Volume.stat"""

@@ -112,6 +112,8 @@ class Lifecycle(Case):
         self.assertEqual(len(meta_only), 1)
         disk = lab.create()
         a = lab.plug("a", disk)
+        shown = "%s/%%s/phy/%s/%s" % (lab.dir, lab.sr, lab.vol("stat", disk)["uuid"])
+        self.assertEqual(os.readlink(shown % "a"), lab.disk_state("a", disk)["device"])
         for n in range(8):
             a.write(n, 1)
         snap = lab.vol("snapshot", disk)["key"]
@@ -126,7 +128,9 @@ class Lifecycle(Case):
         lab.call("a", "Datapath.detach", uri=uri, domain="1")
         b = lab.guest("b", disk)
         self.assertEqual([b.read(n) for n in range(8)], [2] * 4 + [1] * 4)
+        self.assertEqual([os.path.islink(shown % h) for h in "ab"], [False, True])
         lab.unplug("b", disk, "2")
+        self.assertFalse(os.path.islink(shown % "b"))
 
         self.assertEqual(lab.contents(snap, 8), [1] * 8)
         clone = lab.vol("clone", snap)["key"]
