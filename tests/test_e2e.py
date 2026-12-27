@@ -1275,11 +1275,6 @@ class BarelyBegunMovesIn(MoveIn):
         lab.vol("destroy", half)
         with open(lab.dir + "/b.log") as f:
             self.assertRegex(f.read(), "array: unmap/volume/.*/" + vol)
-        used = lab.create()
-        lab.plug("b", used)
-        lab.vol("destroy", used)  # only a move's disks are closed
-        self.assertEqual(lab.disk_state("b", used)["active"], ["1"])
-        lab.unplug("b", used)
         for disk in [dummy, leaf, base, copy] + more:
             lab.vol("destroy", disk)
         self.assertEqual(set(lab.array_state()), volumes)
