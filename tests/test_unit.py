@@ -1,4 +1,5 @@
 import contextlib
+import glob
 import os
 import tempfile
 import unittest
@@ -251,6 +252,23 @@ class Mappings(unittest.TestCase):
                 mock.patch("os.path.exists", return_value=True):
             self.assertEqual(host._wait_for_disk("3ours", 70), "/dev/sdc")
         self.assertEqual(dropped, ["sdb"])
+
+    def test_raids_that_dom0_started(self):
+        with tempfile.TemporaryDirectory() as top:
+            for path, text in (("sda/device/wwid", "naa.600a"), ("sdb/device/wwid", "naa.600b"),
+                               ("sdb/sdb1/dev", "8:17"), ("dm-3/dm/uuid", "mpath-3600c")):
+                os.makedirs(os.path.dirname("%s/%s" % (top, path)), exist_ok=True)
+                with open("%s/%s" % (top, path), "w") as f:
+                    f.write(text + "\n")
+            for md, disk in (("md1", "sda"), ("md2", "sdb/sdb1"), ("md3", "dm-3")):
+                os.makedirs("%s/%s/slaves" % (top, md))
+                os.symlink("%s/%s" % (top, disk),
+                           "%s/%s/slaves/%s" % (top, md, os.path.basename(disk)))
+            found = glob.glob(top + "/md*/slaves/*")
+            with mock.patch("glob.glob", lambda _: found):
+                for wwns, raids in ((["600a"], ["md1"]), (["600b", "600c"], ["md2", "md3"]),
+                                    (["600d"], []), ([], [])):
+                    self.assertEqual(host.raids(wwns), raids)
 
     def test_a_group_is_never_unmapped(self):
         a = self.array([])

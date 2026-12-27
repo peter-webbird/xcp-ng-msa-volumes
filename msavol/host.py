@@ -216,6 +216,17 @@ def present():
     return {(_scanned_identity(disk) or "")[1:] for _, disk in _disks()}
 
 
+def raids(wwns):
+    """The software RAIDs that this host itself runs on any of these volumes."""
+    found = set()
+    for path in glob.glob("/sys/block/md*/slaves/*"):  # of a disk, partition or multipath
+        for name in ("/device/wwid", "/../device/wwid", "/dm/uuid"):
+            with contextlib.suppress(OSError):
+                if any(wwn in _read(path + name) for wwn in wwns):
+                    found.add(path.split("/")[-3])
+    return sorted(found)
+
+
 def connect(array, name, wwn):
     """Maps a volume to this host only and returns its block device."""
     # Without the lock, as others would wait here too if the array is away.

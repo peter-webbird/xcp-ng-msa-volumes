@@ -280,7 +280,9 @@ it. With the setting, it worked in the lab.
   master is away still starts again on its own host. The records are in `uses.py`'s document
   on the `...-meta` volume.
 - The hosts never start a software RAID that they find on a VM's disk: that is what
-  `/usr/lib/udev/rules.d/61-msavol.rules` is for. XCP-ng itself does not start a VM's LVM.
+  `/usr/lib/udev/rules.d/61-msavol.rules` is for. If one runs anyway, the SR does not connect
+  to that host, and the error says which. Stop it with `mdadm --stop /dev/<name>`, and check
+  the VM's RAID, as the host may have written to it. XCP-ng itself does not start a VM's LVM.
   Do not run `vgchange -ay` without a name on a host.
 - Array volumes are deleted only because the driver's records say so, never because
   a record is missing. Records are written before and after each change, in two
