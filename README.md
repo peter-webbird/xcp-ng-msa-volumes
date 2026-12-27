@@ -88,9 +88,12 @@ replicate VMs, migrate running VMs between hosts and move disks between SRs.
   By default the driver refuses new disks and snapshots below 400 GiB free. Existing
   disks can still fill the pool. In the lab, VMs got write errors when they needed new
   space. A real MSA may behave differently. If it makes writes wait, entire hosts could hang.
-- **Keep the management network available.** Starting or rebooting a VM, creating a disk,
-  taking a snapshot and migrating a running VM all need it. Running VMs can keep reading
-  and writing without it, but a VM can pause if management access fails during migration.
+- **Keep the management network available.** Creating a disk, taking a snapshot, and so
+  every backup, need it, and so does the first start of a VM on this SR. After that, a VM
+  can start, reboot and migrate without it. Running VMs never need it.
+- **If a host fails for good and high availability is off,** tell XCP-ng with
+  `xe host-declare-dead uuid=<host>` before you start its VMs elsewhere. Be sure that the
+  host is off. Until then, the driver refuses to open their disks on another host.
 - **Shut down the VM before growing a disk.** To grow a clone or a disk reverted to a
   snapshot, the array must first copy the whole disk. Allow room for the copy. Until it
   finishes, no one can create, snapshot or delete disks on this SR.
@@ -151,13 +154,20 @@ names, sizes and relationships. The master writes to each copy in turn. The reco
 travel with the SR when you [connect it to another pool](MANUAL.md#connecting-an-sr-that-exists-already).
 **Never connect the same SR to two XCP-ng pools at once.**
 
-When a VM starts, its host maps and opens the volumes it needs. When the VM stops,
-the host closes the disks and unmaps the volumes. If management access is down,
-the host retries the unmap later. Reads and writes go directly to the array, so
-running VMs can continue without the pool master or the management network.
+When a VM starts for the first time, the master maps its volumes to all hosts, and they
+stay mapped. Its host finds them on the SAN and opens them. When the VM stops, the host
+closes them. So a VM can start on any host while the array's management is down. Reads and
+writes go directly to the array, so running VMs also continue without the pool master.
+The price: about 190 disks can be in use at once in the pool, and every host could reach
+every disk.
 
 ### What the driver checks
 
+- **One host per disk.** The SR's records say which host uses a disk. Before another host
+  may write to it, the driver asks the first one, and refuses if the disk is still open
+  there or the host does not answer. XCP-ng's own storage does the same. A host that hangs
+  and comes back can still write what it had begun. Only fencing prevents that, which is
+  part of high availability.
 - **Volume identity.** The driver checks controller certificates against the configured
   fingerprints. It refuses to change volumes outside the SR's name prefix. A missing
   disk record never triggers deletion. Before deleting a volume, the driver checks
@@ -174,9 +184,8 @@ running VMs can continue without the pool master or the management network.
 
 ### What XCP-ng must enforce
 
-The driver has no protection of its own against two hosts writing to the same disk
-or against deleting a disk in use. It relies on XCP-ng for both checks. The array
-and Xen Orchestra provide low-space warnings.
+The driver relies on XCP-ng not to delete a disk that is in use, and to know when a host
+is dead. The array and Xen Orchestra provide low-space warnings.
 
 See the [guide to the source files](MANUAL.md#how-it-is-built) and the
 [list of workarounds](MANUAL.md#workarounds).

@@ -186,6 +186,14 @@ class Mappings(unittest.TestCase):
             "OtherLun": {"Servers.*.*": 3}, "one": {"host1.*": 4},
             "two": {"w1": 5}})
 
+    def test_luns_of_every_initiator(self):
+        a = self.array([("OtherLun", "3", "g1", "G.*.*"), ("one", "4", "h1", "host1.*"),
+                        ("two", "5", "w3", "host21"), ("none", "", "w1", ""),
+                        ("rest", "6", "all other initiators", "")])
+        self.assertEqual(a.luns(), {
+            "OtherLun": {"w1": 3, "w2": 3, "w3": 3}, "one": {"w1": 4, "w2": 4},
+            "two": {"w3": 5}, "rest": {None: 6}})
+
     def test_lun_choice_avoids_the_groups_luns(self):
         a = self.array([("OtherLun", str(n), "g1", "G.*.*") for n in host.LUNS
                         if n != 99])

@@ -14,7 +14,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 from lab import Lab, PluginError
-from msavol import move
+from msavol import move, uses
 
 
 class Case(unittest.TestCase):
@@ -153,7 +153,11 @@ class Lifecycle(Case):
         self.assertLess(listed[disk]["physical_utilisation"], 32 << 20)
         for name, v in lab.array_state().items():
             self.assertEqual(v["priority"], "never-delete", name)
-            self.assertTrue(name.endswith("-meta") or not v["maps"], name)
+            # Writable disks stay mapped to all hosts, at one LUN.
+            if not name.endswith("-meta"):
+                self.assertEqual(set(v["maps"]), set() if name == lab.document()[
+                    "vdis"][snap]["vol"] else {"a.*", "b.*"}, name)
+                self.assertLess(len(set(v["maps"].values())), 2)
 
         # The array refuses to delete parents, so the driver has to wait.
         lab.vol("destroy", disk)
@@ -220,7 +224,6 @@ class Lifecycle(Case):
         lab = self.lab
         for h in "bab":
             lab.call(h, "SR.detach", sr=lab.sr)
-        self.assertFalse(any(v["maps"] for v in lab.array_state().values()))
         lab.call("a", "SR.attach", configuration=lab.conf)
         lab.call("a", "SR.destroy", sr=lab.sr)
         self.assertEqual(lab.array_state(), {})
@@ -262,7 +265,7 @@ class ExistingSRs(Case):
         for h in "ab":
             lab.call(h, "SR.detach", sr=lab.sr)
         self.assertEqual(probe(), {lab.sr: name})
-        self.assertFalse(any(mapped().values()))
+        self.assertEqual(mapped(), before)
 
         lab.api("create/volume/pool/A/size/8192/xvzzzz-meta")  # not formatted
         other = str(uuid.uuid4())
@@ -329,7 +332,7 @@ class SharedDisks(Case):
         uri, guest = attach()  # when HA is enabled
         kept = "%s/b/etc" % lab.dir
         self.assertEqual([os.stat(kept + "/" + f).st_mode & 0o777
-                          for f in os.listdir(kept)], [0o600])
+                          for f in os.listdir(kept)], [0o600] * 2)
         guest.write(5, 5)
         lab.plug("b", other)
         for orderly in (True, False):
@@ -659,8 +662,6 @@ class CloneGrowth(Case):
         for key in (disk, s0, clone, s1):
             lab.vol("destroy", key)
         self.assertEqual(set(lab.array_state()), before)
-        self.assertFalse([n for n, v in lab.array_state().items()
-                          if v["maps"] and not n.endswith("-meta")])
 
     def test_a_failed_copy_changes_nothing(self):
         lab = self.lab
@@ -1105,8 +1106,6 @@ class MovesIn(MoveIn):
             old, before = expected, leaf
         listed = {v["key"] for v in lab.call("a", "SR.ls", sr=lab.sr)}
         self.assertNotIn(base, listed)
-        self.assertFalse([n for n, v in lab.array_state().items()
-                          if v["maps"] and not n.endswith("-meta")])
 
 
 class BrokenMovesIn(MoveIn):
@@ -1268,6 +1267,7 @@ class BarelyBegunMovesIn(MoveIn):
         self.assertEqual(lab.disk_state("b", copy)["domains"], ["CP456def"])
         self.call("detach", copy, "CP456def")
         half = lab.create()  # the toolstack restart killed the attach
+        open(lab.dir + "/no-share", "w").close()
         self.assertRaises(PluginError, lab.call, "b", "Datapath.attach", crash="map",
                           domain="MIR789abc", uri="msa://%s/%s" % (lab.sr, half))
         vol = lab.document()["vdis"][half]["vol"]
@@ -1275,6 +1275,7 @@ class BarelyBegunMovesIn(MoveIn):
         lab.vol("destroy", half)
         with open(lab.dir + "/b.log") as f:
             self.assertRegex(f.read(), "array: unmap/volume/.*/" + vol)
+        os.unlink(lab.dir + "/no-share")
         for disk in [dummy, leaf, base, copy] + more:
             lab.vol("destroy", disk)
         self.assertEqual(set(lab.array_state()), volumes)
@@ -1286,6 +1287,7 @@ class LateUnmap(MoveIn):
     def test_a_volume_that_another_disk_has_by_then_stays(self):
         """At the end of a move to here, the disk gets the volume of the base."""
         lab = self.lab
+        open(lab.dir + "/no-share", "w").close()
         leaf, base, dummy, vm = self.start()
         copier = self.copier(base)
         copier.write(0, bytes(4096))
@@ -1417,21 +1419,25 @@ class Failures(Case):
     def test_host_reboot_drops_old_mappings_only_there(self):
         lab = self.lab
         disk, other = lab.create(), lab.create()
+        snap = lab.vol("snapshot", disk)["key"]
         lab.plug("b", disk)
+        lab.plug("b", snap)
         lab.plug("a", other)
+        vols = {d: lab.document()["vdis"][d]["vol"] for d in (disk, snap, other)}
+
+        def mapped():
+            return {d: set(lab.array_state()[vol]["maps"]) for d, vol in vols.items()}
+        before = {disk: {"a.*", "b.*"}, snap: {"b.*"}, other: {"a.*", "b.*"}}
         # A reboot empties /var/run and kills the tapdisk.
-        os.kill(lab.disk_state("b", disk)["pid"], 9)
-        os.unlink("%s/b/run/%s/%s.json" % (lab.dir, lab.sr, disk))
+        for d in (disk, snap):
+            os.kill(lab.disk_state("b", d)["pid"], 9)
+            os.unlink("%s/b/run/%s/%s.json" % (lab.dir, lab.sr, d))
         # Without a reboot, this could be a disk that is just being opened.
         lab.call("b", "SR.attach", configuration=lab.conf)
-        self.assertEqual(len([n for n, v in lab.array_state().items() if any(
-            m.startswith("b") for m in v["maps"])]), 2)
+        self.assertEqual(mapped(), before)
         os.unlink("%s/b/run/%s/sr.json" % (lab.dir, lab.sr))
         lab.call("b", "SR.attach", configuration=lab.conf)
-        maps = {n: v["maps"] for n, v in lab.array_state().items()}
-        mapped = [n for n, m in maps.items() if m and not n.endswith("-meta")]
-        self.assertEqual(len(mapped), 1)
-        self.assertEqual(set(maps[mapped[0]]), {"a.*"})
+        self.assertEqual(mapped(), dict(before, **{snap: set()}))
         self.assertEqual(lab.guest("a", other).read(0), 0)
         lab.unplug("a", other)
 
@@ -1469,6 +1475,7 @@ class Outages(Case):
     def test_vm_stopped_while_only_the_management_is_away(self):
         """That must not take a minute for each disk and controller."""
         lab = self.lab
+        open(lab.dir + "/no-share", "w").close()  # the VMs' disks are only mapped to b
         disks = [lab.create() for _ in range(3)]
         left = len(self.maps("b"))
         for disk in disks:
@@ -1482,6 +1489,7 @@ class Outages(Case):
             self.assertIn("already waiting for the array", f.read())
         os.unlink(lab.dir + "/no-answer")
         self.unmapped("b", left)
+        os.unlink(lab.dir + "/no-share")
 
     def test_live_migration_while_the_management_is_away(self):
         """The target opens the disks when the VM has stopped on the source for good."""
@@ -1492,6 +1500,7 @@ class Outages(Case):
                                 "-vmuuid", vm, "-reason", "source"], env=lab.env("a"),
                                stdout=subprocess.PIPE, universal_newlines=True)
             return p.returncode, p.stdout
+        open(lab.dir + "/no-share", "w").close()
         disk = lab.create()
         vm = "b OpaqueRef:NULL other %s/%s" % (lab.sr, disk)
         self.assertEqual(hook(vm), (0, ""))
@@ -1527,9 +1536,11 @@ class Outages(Case):
             for name in flags[1:]:
                 os.unlink("%s/%s" % (lab.dir, name))
             lab.unplug("b", disk)
+        os.unlink(lab.dir + "/no-share")
 
     def test_vm_stopped_while_the_array_is_away(self):
         lab = self.lab
+        open(lab.dir + "/no-share", "w").close()
         disk, snap = self.tracked()
         guest = lab.plug("b", disk)
         guest.write(1, 1)
@@ -1555,6 +1566,7 @@ class Outages(Case):
                 self.assertEqual(guest.read(1), 1)
         os.unlink(lab.dir + "/outage")
         self.unmapped("b", len(before) - 1)
+        os.unlink(lab.dir + "/no-share")
         self.assertEqual(lab.changed(snap, disk), Failures.EVERYTHING)
         self.assertEqual(lab.contents(disk, 2, "a"), [0, 1])
 
@@ -1589,6 +1601,140 @@ class Outages(Case):
 
 # As it should be once the bugs are fixed. XAPI's part is not simulated, so this shows that
 # each workaround can be left out, not that it is no longer needed.
+
+class Uses(Case):
+    number = 22
+
+    def used(self):
+        with open("%s/a/run/%s/sr.json" % (self.lab.dir, self.lab.sr)) as f:
+            return uses.Uses(self.lab.sr, json.load(f)["meta_device"]).load()["used"]
+
+    def script(self, name, *args):
+        return subprocess.run([self.lab.dir + "/root/etc/xapi.d/" + name] + list(args),
+                              env=self.lab.env("a"), stdout=subprocess.PIPE,
+                              universal_newlines=True)
+
+    def test_vms_start_without_the_management(self):
+        lab = self.lab
+        disk, new = lab.create(), lab.create()
+        lab.plug("a", disk).write(1, 1)
+        for flag in ("/no-login", "/no-answer"):  # refused, or packets are dropped
+            open(lab.dir + flag, "w").close()
+            for h in "aab":  # reboot, then a start on another host
+                lab.unplug("a", disk)
+                started = time.time()
+                self.assertEqual(lab.plug(h, disk).read(1), 1)
+                self.assertLess(time.time() - started, 20)
+            if flag == "/no-login":
+                hook = "vm-pre-migrate/50-msavol"
+                for d, code in ((disk, 0), (new, 2)):
+                    self.assertEqual(self.script(
+                        hook, "-vmuuid", "b %s/%s" % (lab.sr, d)).returncode, code)
+                self.refused("no controller reachable", lab.vol, "snapshot", disk)
+                self.refused("no controller reachable", lab.plug, "a", new)
+                lab.unplug("a", new)
+            lab.unplug("b", disk)
+            # A host restarts, orderly
+            lab.call("b", "SR.detach", sr=lab.sr)
+            if flag == "/no-login":
+                lab.call("b", "SR.attach", configuration=lab.conf)
+                self.assertEqual(lab.contents(disk, 2, "b"), [0, 1])
+            os.unlink(lab.dir + flag)
+            lab.call("b", "SR.attach", configuration=lab.conf)
+            lab.plug("a", disk)
+        lab.unplug("a", disk)
+        for d in (disk, new):
+            lab.vol("destroy", d)
+        self.assertEqual(len(lab.array_state()), 1)
+
+    def test_a_disk_mapped_to_one_host_gets_mapped_to_all(self):
+        """As by a version before this, or while the array had a problem."""
+        lab = self.lab
+        disk = lab.create()
+        vol = lab.document()["vdis"][disk]["vol"]
+        open(lab.dir + "/no-share", "w").close()
+        lab.plug("a", disk).write(1, 1)
+        before = lab.array_state()[vol]["maps"]
+        self.assertEqual(set(before), {"a.*"})
+        os.unlink(lab.dir + "/no-share")
+        uri = "msa://%s/%s" % (lab.sr, disk)  # live migration
+        lab.call("b", "Datapath.attach", uri=uri, domain="1")
+        self.assertEqual(lab.array_state()[vol]["maps"], dict(before, **{
+            "b.*": before["a.*"]}))
+        lab.unplug("a", disk)
+        lab.call("b", "Datapath.activate", uri=uri, domain="1")
+        self.assertEqual(lab.guest("b", disk).read(1), 1)
+        lab.unplug("b", disk)
+        # Someone takes it away from a host.
+        lab.api("unmap/volume/initiator/%s/%s" % (
+            ",".join(lab.hosts["b"]["initiators"]), vol))
+        self.assertEqual(lab.contents(disk, 2, "b"), [0, 1])
+        lab.vol("destroy", disk)
+
+    def test_only_one_host_writes_to_a_disk(self):
+        lab = self.lab
+        disk = lab.create()
+        lab.plug("a", disk).write(1, 1)
+        self.assertEqual(self.used()[disk]["host"], "a")
+        self.refused("is in use on host a", lab.plug, "b", disk)
+        self.assertEqual(lab.guest("a", disk).read(1), 1)
+        lab.call("a", "Datapath.deactivate", domain="1", uri="msa://%s/%s" % (lab.sr, disk))
+        lab.call("b", "Datapath.activate", domain="1", uri="msa://%s/%s" % (lab.sr, disk))
+        time.sleep(3)  # the source's late word must not end the target's use
+        self.assertEqual(self.used()[disk]["host"], "b")
+        lab.unplug("a", disk)
+        # The host with the VM stops answering.
+        lab.hosts["b"]["down"] = True
+        lab.save_hosts()
+        self.refused("xe host-declare-dead uuid=b", lab.plug, "a", disk)
+        p = self.script("host-post-declare-dead/50-msavol", "-hostuuid", "b", "-reason",
+                        "fenced")
+        self.assertEqual((p.returncode, p.stdout), (0, ""))
+        lab.call("a", "Datapath.activate", domain="1", uri="msa://%s/%s" % (lab.sr, disk))
+        self.assertEqual(self.used()[disk]["host"], "a")
+        del lab.hosts["b"]["down"]
+        lab.save_hosts()
+        lab.unplug("b", disk)
+        time.sleep(3)
+        self.assertEqual(self.used()[disk]["host"], "a")
+        # A reboot of the VM while XAPI is away
+        open(lab.dir + "/no-xapi", "w").close()
+        lab.unplug("a", disk)
+        lab.plug("a", disk)
+        lab.unplug("a", disk)
+        os.unlink(lab.dir + "/no-xapi")
+        self.assertEqual(lab.contents(disk, 2, "b"), [0, 1])
+        for _ in range(100):
+            if disk not in self.used():
+                break
+            time.sleep(0.1)
+        self.assertNotIn(disk, self.used())
+        lab.vol("destroy", disk)
+
+    def test_unused_disks_give_their_lun_away(self):
+        lab = self.lab
+        taken = {n for v in lab.array_state().values() for n in v["maps"].values()}
+        with open(lab.dir + "/few-luns", "w") as f:
+            json.dump([n for n in range(64, 80) if n not in taken][:4], f)
+        disks = [lab.create() for _ in range(6)]
+        for n, disk in enumerate(disks):
+            lab.plug("a", disk).write(0, n)
+            lab.unplug("a", disk)
+        for n, disk in enumerate(disks):
+            self.assertEqual(lab.contents(disk, 1), [n])
+        for disk in disks[:4]:
+            lab.plug("a", disk)
+        self.refused("no free LUN", lab.plug, "a", disks[4])
+        self.assertEqual([lab.guest("a", d).read(0) for d in disks[:4]], [0, 1, 2, 3])
+        lab.unplug("a", disks[4])
+        lab.unplug("a", disks[2])
+        self.assertEqual(lab.plug("a", disks[4]).read(0), 4)
+        os.unlink(lab.dir + "/few-luns")
+        for disk in disks[:2] + disks[3:5]:
+            lab.unplug("a", disk)
+        for disk in disks:
+            lab.vol("destroy", disk)
+
 
 class StandardLifecycle(Lifecycle):
     number = 19

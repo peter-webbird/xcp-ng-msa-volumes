@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """XAPI runs this on the source before a live migration, while the VM still runs. The
-target opens the disks when the VM is stopped already and cannot go back. That needs the
-array's management, so without it the migration must not begin. 2 stops it, 1 does not."""
+target opens the disks when the VM is stopped already and cannot go back. So if it cannot
+reach them, the migration must not begin. 2 stops it, 1 does not."""
 import sys
 
 import xapi.storage.log  # noqa: F401  (sends logging to SMlog)
@@ -13,5 +13,5 @@ except Exception as e:  # XAPI runs this for every VM, also those on other stora
     print("msavol cannot check the array: %s" % e)
     sys.exit(1)
 if problem:
-    print("the array's management does not answer the target host: %s" % problem)
+    print("the target host cannot open the disks: %s" % problem)
     sys.exit(2)

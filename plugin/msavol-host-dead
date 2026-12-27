@@ -1,0 +1,20 @@
+#!/usr/bin/python3
+"""XAPI runs this on the pool master when a host is dead for sure: after high availability
+has fenced it, and for xe host-declare-dead. Its disks may then be used elsewhere."""
+import glob
+import os
+import sys
+
+import xapi.storage.log  # noqa: F401  (sends logging to SMlog)
+from msavol import host
+from msavol.volumes import Volumes
+
+failed = 0
+uuid = sys.argv[sys.argv.index("-hostuuid") + 1]
+for path in glob.glob(host.sr_dir("*") + "/sr.json"):
+    try:
+        Volumes().host_died("host-dead", os.path.basename(os.path.dirname(path)), uuid)
+    except Exception as e:
+        print("msavol: %s: %s" % (path, e))
+        failed = 1  # XAPI logs that and goes on
+sys.exit(failed)

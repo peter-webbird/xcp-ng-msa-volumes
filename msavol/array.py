@@ -280,6 +280,23 @@ class Array:
                     found.setdefault(view["volume-name"], {})[who] = int(m["lun"])
         return found
 
+    def luns(self):
+        """{volume: {initiator: LUN}}, any owner. None stands for all other initiators."""
+        behind = {"all other initiators": [None]}
+        reply = self.call("show", "host-groups")
+        for group in reply.get("host-group", []) + [reply]:
+            hosts = {h["serial-number"]: [i["id"] for i in h.get("initiator", [])]
+                     for h in group.get("host", [])}
+            behind.update(hosts)
+            behind[group.get("serial-number")] = [i for ids in hosts.values() for i in ids]
+        found = {}
+        for view in self.call("show", "maps").get("volume-view", []):
+            for m in view.get("volume-view-mappings", []):
+                for i in behind.get(m["identifier"], [m["identifier"]]):
+                    if m.get("lun"):
+                        found.setdefault(view["volume-name"], {})[i] = int(m["lun"])
+        return found
+
     # -- changes -----------------------------------------------------------
 
     def _own(self, name):
@@ -353,6 +370,10 @@ class Array:
         self._own(name)
         self.call("map", "volume", "access", "rw", "lun", lun,
                   "initiator", ",".join(initiators), name)
+
+    def unmap_all(self, name):
+        self._own(name)
+        self.call("unmap", "volume", name)
 
     def unmap(self, name, who):
         self._own(name)

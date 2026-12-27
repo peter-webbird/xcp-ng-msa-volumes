@@ -8,6 +8,7 @@ import xapi.storage.api.v5.volume as api
 from msavol import array as msa
 from msavol import cluster, host, workarounds
 from msavol.meta import Meta
+from msavol.uses import Uses
 
 log = logging.getLogger("msavol")
 
@@ -30,6 +31,7 @@ class Store:
         if self.conf is None:
             raise api.Sr_not_attached(sr)
         self.meta = Meta(self.conf["meta_device"])
+        self.uses = Uses(sr, self.conf["meta_device"])
         self._array = None
 
     @property
@@ -177,13 +179,52 @@ class Store:
             rec[field], new[field] = new[field], rec[field]
         new.update(pending=False, deleted=True)
 
-    def disconnect_unused(self, vol, wwn):
-        """Removes a volume from this host, unless a disk has it open: maybe another one
-        than before, see swap()."""
+    # The caller of these holds the volume's lock.
+
+    def connect(self, rec):
+        """Returns the volume's device on this host. A writable one is mapped to all hosts
+        the first time, and stays so. From then on it needs no management of the array."""
+        vol, wwn = rec["vol"], rec["wwn"]
+        if not rec["rw"]:
+            return host.connect(self.array, vol, wwn)
+        lun = self.uses.load()["luns"].get(vol)
+        if host.has_device(wwn):  # left by a crash, and maybe from before the disk grew
+            host.forget(wwn)
+        if lun is not None:
+            try:
+                return host.find(wwn, lun, 30)
+            except host.HostError as e:  # this host is new, or someone unmapped it
+                log.warning("%s: %s", vol, e)
+        try:
+            lun = cluster.on_master("Volumes", "share", self.sr, [vol, wwn])
+        except Exception as e:  # XAPI may be away, or the array for the master only
+            log.warning("%s is not mapped to all hosts: %s", vol, e)
+            lun = None
+        if lun is None:
+            return host.connect(self.array, vol, wwn)
+        return host.find(wwn, lun)
+
+    def shared(self, vol):
+        return vol in self.uses.load()["luns"]
+
+    def disconnect(self, vol, wwn):
+        if self.shared(vol):
+            host.forget(wwn)
+        else:
+            host.disconnect(self.array, vol, wwn)
+
+    def let_go(self, vol, wwn, disconnect):
+        """Unless a disk has it open: maybe another one than before, see swap(). Returns
+        whether one has."""
         with host.lock(vol):
-            if all((host.load_json(path) or {}).get("vol") != vol
+            if any((host.load_json(path) or {}).get("vol") == vol
                    for path in glob.glob(host.sr_dir(self.sr) + "/*.json")):
-                host.disconnect(self.array, vol, wwn)
+                return True
+            disconnect(vol, wwn)
+        return False
+
+    def disconnect_unused(self, vol, wwn):
+        self.let_go(vol, wwn, self.disconnect)
 
     def grow_log(self, doc, key, size):
         """Continues change tracking for a larger disk. Comes before the growth or

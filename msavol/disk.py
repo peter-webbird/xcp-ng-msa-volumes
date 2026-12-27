@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import time
+import uuid
 
 from msavol import cluster, host, workarounds
 from msavol.array import ArrayError
@@ -83,13 +84,12 @@ class Disk:
                     rec = self._record()
                 if rec["nodata"]:
                     raise host.HostError("this snapshot's data was destroyed")
-                array = self.store.array
-                with host.lock(rec["vol"]):  # see Store.disconnect_unused()
+                with host.lock(rec["vol"]):  # see Store.let_go()
                     device = workarounds.connect(self, rec)
                     try:
                         pid, minor = host.tap_create()
                     except Exception:
-                        host.disconnect(array, rec["vol"], rec["wwn"])
+                        self.store.disconnect(rec["vol"], rec["wwn"])
                         raise
                     st = {"vol": rec["vol"], "wwn": rec["wwn"], "device": device,
                           "pid": pid, "minor": minor, "domains": [], "active": [],
@@ -122,6 +122,7 @@ class Disk:
                 raise host.HostError("this disk was not moved here completely")
             if not st["active"]:
                 self.move.reopened()
+                st["use"] = self._use(rec)
                 item = rec["log"] if rec["rw"] else None
                 while item:
                     # Claim the log, then look again: the master does the same
@@ -139,11 +140,53 @@ class Disk:
                 except host.HostError:
                     if item:
                         self._close_log(item, self._hold_log(item))
+                    self._used(st)
                     raise
                 st["log"] = item
             if domain not in st["active"]:
                 st["active"].append(domain)
             host.save_json(self.path, st)
+
+    def _use(self, rec):
+        """Fails if another host may write to the disk. Returns the id of this use."""
+        if rec["sharable"] or not rec["rw"]:
+            return None
+        me, use = cluster.this_host(), str(uuid.uuid4())
+        try:
+            problem = cluster.in_time(60, cluster.on_master, "Volumes", "use", self.store.sr,
+                                      [self.vdi, me, use])
+        except Exception as e:  # XAPI is away, but a running VM may still reboot
+            used = self.store.uses.load()["used"].get(self.vdi)
+            if used and used["host"] != me:
+                raise host.HostError("the master cannot say whether host %s still uses "
+                                     "%s: %s" % (used["host"], self.vdi, e))
+            log.warning("%s: this host's use is not on record: %s", self.vdi, e)
+            return None
+        if problem:
+            raise host.HostError(problem)
+        return use
+
+    def _used(self, st):
+        """Not worth waiting for: whoever wants the disk next asks this host."""
+        if st.get("use"):
+            self.background("used", self.vdi, st["use"])
+        st["use"] = None
+
+    def in_use(self):
+        """Not by a copy that XAPI has left open: nobody writes to that any more, and
+        activate() knows whether it is complete."""
+        st = host.load_json(self.path)
+        return any(not d.startswith(("MIR", "CP", "move-")) for d in st and st["active"] or ())
+
+    def reachable(self):
+        """Fails if this host could not open the disk for a VM that comes here next."""
+        rec = self._record()
+        if not self.store.shared(rec["vol"]):
+            self.store.array.pool_space()
+        elif not self.attached():
+            with host.lock(rec["vol"]):
+                self.store.connect(rec)
+                self.store.disconnect(rec["vol"], rec["wwn"])
 
     def deactivate(self, domain):
         st = host.load_json(self.path)
@@ -182,6 +225,8 @@ class Disk:
             st["move_log"] = None
         st["active"].remove(domain)
         host.save_json(self.path, st)
+        if not st["active"]:
+            self._used(st)
         return moved
 
     def detach(self, domain):
@@ -224,10 +269,11 @@ class Disk:
             os.unlink(self.path)
             try:
                 self.meta.load()  # fails at once if the storage is away
-                if host.locked("unmap-" + self.store.sr):
+                if not self.store.shared(st["vol"]) and \
+                        host.locked("unmap-" + self.store.sr):
                     raise ArrayError("already waiting for the array")
                 self.store.array.patience = 5  # the VM's shutdown waits for this
-                host.disconnect(self.store.array, st["vol"], st["wwn"])
+                self.store.disconnect(st["vol"], st["wwn"])
             except (OSError, MetaError, ArrayError, host.HostError) as e:
                 log.warning("left %s mapped for now: %s", st["vol"], e)
                 p = self.background("unmap", st["vol"], st["wwn"])
@@ -381,13 +427,18 @@ def _unmap(sr, vol, wwn):
     while True:
         store = Store(sr)
         try:
-            with host.lock("unmap-" + sr):  # so that others need not try as well
-                store.array.pool_space()  # can take minutes
+            if not store.shared(vol):
+                with host.lock("unmap-" + sr):  # so that others need not try as well
+                    store.array.pool_space()  # can take minutes
             store.disconnect_unused(vol, wwn)
             return
         except (OSError, ArrayError, host.HostError) as e:
             log.warning("%s is still mapped: %s", vol, e)
         time.sleep(UNMAP_AFTER)
+
+
+def _used(sr, vdi, use):
+    cluster.on_master("Volumes", "used", sr, [vdi, use])
 
 
 def _give_up(sr, vdi):
@@ -401,5 +452,5 @@ def _give_up(sr, vdi):
 if __name__ == "__main__":
     import xapi.storage.log  # noqa: F401  (sends logging to SMlog)
     from msavol import disk
-    {"resume": disk._watchdog, "unmap": disk._unmap,
+    {"resume": disk._watchdog, "unmap": disk._unmap, "used": disk._used,
      "give_up": disk._give_up}[sys.argv[1]](*sys.argv[2:])

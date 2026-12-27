@@ -1,0 +1,6 @@
+# The disks of VMs belong to the VMs. Without this, udev starts a software RAID that it finds
+# on one, and writes to it, while the VM may be running on another host. SYSTEMD_READY=0 is
+# what 64-md-raid-assembly.rules and the rules for LVM look for. 600c0ff is the HPE MSA,
+# 6001405 is Linux as an array, as in the lab.
+SUBSYSTEM=="block", ENV{ID_SERIAL}=="3600c0ff*|36001405*", ENV{SYSTEMD_READY}="0"
+SUBSYSTEM=="block", ENV{DM_UUID}=="*mpath-3600c0ff*|*mpath-36001405*", ENV{SYSTEMD_READY}="0"

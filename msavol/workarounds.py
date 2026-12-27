@@ -82,11 +82,11 @@ def _storage(method, **args):
 def connect(d, rec):
     """Maps a disk's volume to this host. Waits for the array if a VM waits for it."""
     if "late-attach" in STANDARD:
-        return host.connect(d.store.array, rec["vol"], rec["wwn"])
+        return d.store.connect(rec)
     arrives = False
     while True:
         try:
-            return host.connect(d.store.array, rec["vol"], rec["wwn"])
+            return d.store.connect(rec)
         except ArrayError as e:
             try:
                 arrives = _arrives(d.vdi)
@@ -119,7 +119,7 @@ def migration_problem(vm_uuid):
         return None
     from msavol.move import Move  # which needs this module
     with cluster.xapi() as x:
-        srs, vm = set(), x.VM.get_by_uuid(vm_uuid)
+        disks, vm = {}, x.VM.get_by_uuid(vm_uuid)
         tasks = set(x.VM.get_current_operations(vm))
         target = x.VM.get_scheduled_to_be_resident_on(vm)
         if target == "OpaqueRef:NULL":
@@ -132,8 +132,9 @@ def migration_problem(vm_uuid):
             st = Move(sr, x.VDI.get_location(vdi)).load()
             if not (st and st["complete"] and
                     (tasks & set(st["tasks"]) or "silent-give-up" in STANDARD)):  # it stays
-                srs.add(sr)
-    return next(filter(None, (cluster.call(target, "answers", [sr]) for sr in srs)), None)
+                disks.setdefault(sr, []).append(x.VDI.get_location(vdi))
+    return next(filter(None, (cluster.call(target, "answers", [sr] + disks[sr])
+                              for sr in disks)), None)
 
 
 # -- silent-give-up ----------------------------------------------------------------

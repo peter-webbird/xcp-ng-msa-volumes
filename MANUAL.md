@@ -35,12 +35,25 @@ say. That needs a fix in XCP-ng. High availability is not in that Alpha.
 
 Things to know before choosing it:
 
-- **Starting or rebooting a VM, taking a snapshot and creating a disk need the array's
-  management network.** Running VMs do not. A live migration needs it too. The driver
-  checks that before one begins, and stops it if the target host gets no answer; the VM
-  runs on. If the management goes away during the migration, the VM is paused until it
-  is back. If it is lost all the same, it can neither be started nor shut down: run
-  `xl destroy <domid>` and `xe-toolstack-restart` on the host it came from, then start it.
+- **Taking a snapshot, creating a disk and the first start of a VM need the array's
+  management network.** Running VMs do not, and later starts, reboots, live migrations and
+  restarts of hosts do not either. Exceptions: a VM needs it once more after a revert or
+  after a clone was grown, and a disk that nobody used for long may have given its LUN away
+  (see below). Moving disks away from this SR works without it.
+- Before a live migration, the driver checks that the target host can open the disks, and
+  stops it otherwise; the VM runs on. If a VM is lost in a migration all the same, it can
+  neither be started nor shut down: run `xl destroy <domid>` and `xe-toolstack-restart` on
+  the host it came from, then start it.
+- **About 190 disks can be in use at once** in the whole pool, for all SRs of this driver
+  together. All hosts see a disk at the same LUN, and the driver uses LUN 64 to 254. When
+  all are taken, a disk that no host has open gives its LUN away, and gets another one the
+  next time. That only works while all hosts answer.
+- **After a host has died without high availability,** its VMs only start elsewhere once
+  XCP-ng knows that it is dead: `xe host-declare-dead uuid=<host>`. `xe vm-reset-powerstate`
+  is not enough. Be sure that the host is off, or two hosts may write to one disk.
+- VMs that ran before an update from a version without this get both, the mapping to all
+  hosts and the check for a second host, when they are started again or migrated. Update all
+  hosts before that.
 - The array allows 512 snapshots with the extended licence, and 1023 volumes per
   host. Clones count as snapshots.
 - The array cannot grow clones, which includes a disk that was reverted to a snapshot.
@@ -153,11 +166,11 @@ data belongs to, and after a restart it no longer updates it.
 
     xe pool-ha-enable heartbeat-sr-uuids=<SR>
 
-Hosts attach the heartbeat disk while they boot, before XAPI runs. That needs the array's
-management network, and its password. So hosts with high availability keep the password
-in `/etc/msavol`, for root only, as XAPI does in its own database. If the array does not
-answer, XAPI tries again. Once attached, the heartbeat only needs the SAN. Nothing deletes
-the password when high availability is switched off; you can do that yourself then.
+Hosts attach the heartbeat disk while they boot, before XAPI runs. The first time, that
+needs the array's management network, and its password. So hosts with high availability keep
+the password in `/etc/msavol`, for root only, as XAPI does in its own database. If the array
+does not answer, XAPI tries again. Once attached, the heartbeat only needs the SAN. Nothing
+deletes the password when high availability is switched off; you can do that yourself then.
 
 ## Replication to and from XOSTOR
 
@@ -250,9 +263,20 @@ it. With the setting, it worked in the lab.
 
 - Every command that changes the array refuses a volume whose name lacks this SR's
   own prefix (`xv` + 4 characters + `-`). Deleting also checks the volume's WWN.
-- Each volume is mapped only to the host using it, at LUN 64 to 254. Mappings of
-  other volumes, including host group mappings, are read to avoid their LUNs, and
-  never changed.
+- Disks are mapped to all hosts that have the SR, snapshots only to the host that reads
+  them, at LUN 64 to 254. Mappings of other volumes, including host group mappings, are read
+  to avoid their LUNs, and never changed. A host finds a disk by its LUN, but only opens it
+  if the array gives it the right WWN.
+- Disks stay mapped until they are deleted, also when a host leaves the pool or the SR is
+  forgotten. To take them away from a host for good, use `unmap volume initiator <host's
+  initiators> <volumes>` on the array.
+- Before a host writes to a disk, the pool master records that. A second host is refused
+  while the first has the disk open or does not answer. A VM that reboots while XAPI or the
+  master is away still starts again on its own host. The records are in `uses.py`'s document
+  on the `...-meta` volume.
+- The hosts never start a software RAID or LVM that they find on a VM's disk: that is what
+  `/usr/lib/udev/rules.d/61-msavol.rules` is for. Do not run `vgchange -ay` without a name
+  on a host.
 - Array volumes are deleted only because the driver's records say so, never because
   a record is missing. Records are written before and after each change, in two
   alternating copies on a small volume named `...-meta`.
@@ -260,8 +284,7 @@ it. With the setting, it worked in the lab.
   answer, an outage of the array), it reports "everything changed". The backup is then
   larger, never wrong.
 - A VM can be stopped while the array is away. The host closes the disk at once, so it
-  writes nothing later, and asks the array every 30 seconds to unmap it. The same if only
-  the array's management does not answer, after 5 seconds for each controller.
+  writes nothing later. For a snapshot, it asks the array every 30 seconds to unmap it.
 - A tracked disk switches to a new change log just before the array's snapshot, which
   pauses it for a moment on its own host. If that is interrupted, the host resumes
   the disk after 10 seconds.
@@ -278,9 +301,10 @@ The driver has the two parts of
 |---|---|
 | `volumes.py` | the *Volume* part: creates, deletes and snapshots disks on the array |
 | `disk.py`, `move.py` | the *Datapath* part: connects disks to VMs, and moves them to other SRs |
-| `store.py`, `meta.py` | what both share: the SR's records, kept on the array itself |
+| `store.py`, `meta.py`, `uses.py` | what both share: the SR's records, kept on the array itself |
 | `array.py`, `host.py` | the array's management; this host's devices and tapdisk |
 | `cluster.py`, `plugin/msavol` | how the hosts of the pool talk to each other, through XAPI |
+| `plugin/msavol-host-dead` | what XAPI calls when a host is dead: its disks may be used elsewhere |
 | `workarounds.py`, `plugin/msavol-pre-migrate` | what is only there because of bugs elsewhere |
 
 The interface's documentation, a draft, advises against some things that the driver does:
@@ -308,7 +332,7 @@ from being used are no workarounds, and stay.
 |---|---|
 | `moved-disk-stays-open` | **Data loss:** after moving a disk whose VM is off, XAPI deletes the new disk when it starts the next time |
 | `change-log-lost` | **Wrong backups:** after an outage of the storage, an incremental backup can lack changes |
-| `late-attach` | A live migration kills the VM if the array's management does not answer |
+| `late-attach` | A live migration kills the VM if the target host cannot open its disks |
 | `silent-give-up` | A move that XAPI gave up long ago can stop the VM later, or prevent snapshots |
 | `stale-mirror` | After a failed or cancelled live move to here, the next one can end with the VM stopped |
 | `copies-stay-open` | After a move to here that failed, the next move of the VM can fail, and deleting the copies can stall `lvs`, and so every LVM SR, on a host |

@@ -5,10 +5,12 @@ record the intent, change the array, record the result. Array volumes are only
 ever deleted because a record says so, never because a record is missing.
 """
 import base64
+import contextlib
 import functools
 import glob
 import logging
 import os
+import random
 import time
 import uuid
 
@@ -48,16 +50,20 @@ def _conf_with_password(configuration, at_boot=False):
     return conf
 
 
-def changes(fn):
+def changes(fn, alone=True):
     """Runs on the pool master, one at a time per SR. XAPI already sends most
     calls there, but not those it makes while starting a reset-on-boot VM."""
     @functools.wraps(fn)
     def wrapper(self, dbg, sr, *args):
         if not cluster.is_master():
             return cluster.on_master(type(self).__name__, fn.__name__, sr, args)
-        with host.lock(sr):
+        with host.lock(sr) if alone else contextlib.suppress():
             return fn(self, Store(sr), *args)
     return wrapper
+
+
+# For what a VM's start needs: a copy in the array can keep the SR locked for hours.
+changes_uses = functools.partial(changes, alone=False)
 
 
 class Volumes(api.Volume_skeleton):
@@ -223,6 +229,91 @@ class Volumes(api.Volume_skeleton):
         store.meta.commit(doc)
         store.collect(doc)
 
+    # -- where disks are mapped and who uses them, see uses.py ---------------
+
+    @changes_uses
+    def share(self, store, vol, wwn):
+        """Maps a volume to all hosts that have the SR. Returns its LUN, or None if it is
+        mapped in some other way already: it may be in use like that."""
+        with host.lock("share"):  # for all SRs, as they share the hosts' LUNs
+            store.array.verify(vol, wwn)
+            luns = store.array.luns()
+            hosts = set(luns[msa.meta_name(store.sr)]) - {None}
+            taken = {lun for name, m in luns.items() if name != vol
+                     for i, lun in m.items() if i in hosts or i is None}
+            now = {i: lun for i, lun in luns.get(vol, {}).items() if i in hosts}
+            if len(set(now.values())) > 1 or taken & set(now.values()):
+                log.warning("%s cannot have one LUN on all hosts: %s", vol, now)
+                return None
+            lun = next(iter(now.values())) if now else self._free_lun(store, taken)
+            if hosts - set(now):
+                store.array.map(vol, lun, sorted(hosts - set(now)))
+            with store.uses.editing() as uses:
+                for name in set(uses["luns"]) - set(luns):  # deleted
+                    del uses["luns"][name]
+                uses["luns"][vol] = lun
+        return lun
+
+    @staticmethod
+    def _free_lun(store, taken):
+        free = [n for n in host.LUNS if n not in taken]
+        if free:
+            return random.choice(free)  # avoids reusing one just released
+        used = store.uses.load()["used"]
+        for key, rec in store.meta.load()["vdis"].items():
+            vol, lun = rec["vol"], store.uses.load()["luns"].get(rec["vol"])
+            if lun is None or key in used:
+                continue
+            with store.uses.editing() as uses:  # first, so that no host finds it any more
+                del uses["luns"][vol]
+            if cluster.ask_hosts("let_go", store.sr, vol, rec["wwn"]) == (None, True):
+                store.array.unmap_all(vol)
+                return lun
+            with store.uses.editing() as uses:
+                uses["luns"][vol] = lun
+        raise host.HostError("no free LUN left")
+
+    @changes_uses
+    def use(self, store, key, me, use):
+        """Before a host may write to a disk. Returns why it may not."""
+        while True:
+            used = store.uses.load()["used"].get(key)
+            if used and used["host"] != me:
+                problem = self._still_used(store.sr, key, used["host"])
+                if problem:
+                    return problem
+            disks = store.meta.load()["vdis"]
+            with store.uses.editing() as uses:
+                if uses["used"].get(key) == used:  # else someone was faster
+                    uses["used"] = {k: u for k, u in uses["used"].items() if k in disks}
+                    uses["used"][key] = {"host": me, "id": use}
+                    return None
+
+    @staticmethod
+    def _still_used(sr, key, uuid):
+        other = cluster.member(uuid)
+        if not other:
+            return None
+        try:
+            if cluster.call(other[0], "in_use", [sr, key]):
+                return "the disk %s is in use on host %s" % (key, other[1])
+        except Exception as e:
+            return ("the disk %s was last used on host %s, which does not answer. If that "
+                    "host is off for sure: xe host-declare-dead uuid=%s (%s)" % (
+                        key, other[1], uuid, e))
+
+    @changes_uses
+    def used(self, store, key, use):
+        with store.uses.editing() as uses:
+            if uses["used"].get(key, {}).get("id") == use:
+                del uses["used"][key]
+
+    @changes_uses
+    def host_died(self, store, uuid):
+        """XAPI has declared it dead: it was fenced, or the administrator says so."""
+        with store.uses.editing() as uses:
+            uses["used"] = {k: u for k, u in uses["used"].items() if u["host"] != uuid}
+
     # -- receiving a disk from another SR, see move.py ----------------------
 
     @changes
@@ -368,10 +459,14 @@ class SRs(api.SR_skeleton):
                 if attached and attached["meta_wwn"] == volume.wwn:
                     # connect() might repair its mapping, which interrupts it
                     return Meta(attached["meta_device"]).load()["sr"]
+            stays = name in host.mapped(array)  # this host had the SR, see SRs.detach()
             try:
                 return Meta(host.connect(array, name, volume.wwn)).load()["sr"]
             finally:
-                host.disconnect(array, name, volume.wwn)
+                if stays:
+                    host.forget(volume.wwn)
+                else:
+                    host.disconnect(array, name, volume.wwn)
 
     def create(self, dbg, sr_uuid, configuration, name, description):
         conf = _conf_with_password(configuration)
@@ -406,31 +501,54 @@ class SRs(api.SR_skeleton):
             sr = found[0]["uuid"]
         array = msa.Array(sr, conf)
         vol = msa.meta_name(sr)
-        meta = array.volumes().get(vol)
-        if meta is None:
-            raise api.SR_does_not_exist(sr)
         with host.lock(sr), host.lock(vol):
-            device = host.connect(array, vol, meta.wwn)
+            device, wwn = self._connect_meta(array, sr, vol)
             if Meta(device).load()["sr"]["uuid"] != sr:
                 raise VolumeError("%s belongs to another SR" % vol)
             path = host.sr_dir(sr) + "/sr.json"
-            # Later, a disk that is mapped but not open is about to be opened.
-            mapped = () if os.path.exists(path) else host.mapped(array)
-            host.save_json(path, dict(conf, meta_device=device, meta_wwn=meta.wwn))
+            again = os.path.exists(path)
+            host.save_json(path, dict(conf, meta_device=device, meta_wwn=wwn))
+            host.save_json(self._kept(sr), {"wwn": wwn, "lun": host.lun_of(wwn)})
             store = Store(sr)
             doc = store.meta.load()
-            opened = self._open_disks(sr)
-            for key, rec in doc["vdis"].items():
-                if rec["vol"] in mapped and rec["wwn"] and key not in opened:
-                    log.info("%s is still mapped from before a reboot", rec["vol"])
-                    try:
-                        array.verify(rec["vol"], rec["wwn"])
-                        host.disconnect(array, rec["vol"], rec["wwn"])
-                    except (msa.ArrayError, host.HostError) as e:
-                        log.warning("left %s mapped: %s", rec["vol"], e)
+            if not again:  # later, a disk that is mapped but not open is about to be opened
+                self._clean_up(store, doc)
             if cluster.is_master() and not at_boot:  # another host may be the master now
                 store.collect(doc)
         return sr
+
+    @staticmethod
+    def _kept(sr):
+        """Where a host finds the SR after a reboot while the array's management is away."""
+        return "%s/%s.json" % (host.KEPT, sr)
+
+    def _connect_meta(self, array, sr, vol):
+        kept = host.load_json(self._kept(sr))
+        if kept:
+            try:
+                return host.find(kept["wwn"], kept["lun"], 30), kept["wwn"]
+            except host.HostError as e:
+                log.warning("%s: %s", vol, e)
+        meta = array.volumes().get(vol)
+        if meta is None:
+            raise api.SR_does_not_exist(sr)
+        return host.connect(array, vol, meta.wwn), meta.wwn
+
+    def _clean_up(self, store, doc):
+        """After a reboot, which found every mapped volume."""
+        opened, present = self._open_disks(store.sr), host.present()
+        unused = [rec for key, rec in doc["vdis"].items()
+                  if rec["wwn"] in present and key not in opened]
+        try:
+            shared = [rec["wwn"] for rec in unused if store.shared(rec["vol"])]
+            if shared:
+                host.forget(*shared)
+            for rec in unused:
+                if rec["wwn"] not in shared:
+                    log.info("%s is still mapped from before a reboot", rec["vol"])
+                    store.disconnect_unused(rec["vol"], rec["wwn"])
+        except (msa.ArrayError, host.HostError) as e:
+            log.warning("some volumes stay mapped: %s", e)
 
     @staticmethod
     def _open_disks(sr):
@@ -445,7 +563,8 @@ class SRs(api.SR_skeleton):
                 return
             if self._open_disks(sr):
                 raise VolumeError("disks of this SR are still attached")
-            host.disconnect(store.array, msa.meta_name(sr), store.conf["meta_wwn"])
+            # It stays mapped, like the disks: XAPI also does this before a host reboots.
+            host.forget(store.conf["meta_wwn"])
             os.unlink(host.sr_dir(sr) + "/sr.json")
 
     def destroy(self, dbg, sr):
@@ -459,6 +578,8 @@ class SRs(api.SR_skeleton):
             host.disconnect(store.array, vol, wwn)
             store.array.delete(vol, wwn, False)
             os.unlink(host.sr_dir(sr) + "/sr.json")
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(self._kept(sr))
 
     def stat(self, dbg, sr):
         store = Store(sr)

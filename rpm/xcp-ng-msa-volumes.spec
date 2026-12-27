@@ -24,9 +24,12 @@ sh %{srcdir}/install.sh %{buildroot} %{lib}
 %{lib}/msavol
 /etc/xapi.d/plugins/msavol
 /etc/xapi.d/vm-pre-migrate/50-msavol
+/etc/xapi.d/host-post-declare-dead/50-msavol
+/usr/lib/udev/rules.d/61-msavol.rules
 /usr/libexec/xapi-storage-script/msavol-plugin
 /usr/libexec/xapi-storage-script/volume/org.xen.xapi.storage.msa-vol
 /usr/libexec/xapi-storage-script/datapath/msa
 
 %post
+udevadm control --reload || :
 echo "Run 'xe-toolstack-restart' to load the msa-vol storage type."

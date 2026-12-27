@@ -12,6 +12,10 @@ install -m 644 msavol/*.py "$root$lib/msavol/"
 install -m 755 plugin/msavol "$root/etc/xapi.d/plugins/msavol"
 install -d "$root/etc/xapi.d/vm-pre-migrate"
 install -m 755 plugin/msavol-pre-migrate "$root/etc/xapi.d/vm-pre-migrate/50-msavol"
+install -d "$root/etc/xapi.d/host-post-declare-dead"
+install -m 755 plugin/msavol-host-dead "$root/etc/xapi.d/host-post-declare-dead/50-msavol"
+install -d "$root/usr/lib/udev/rules.d"
+install -m 644 plugin/61-msavol.rules "$root/usr/lib/udev/rules.d/"
 install -m 755 plugin/msavol-plugin "$root$script/msavol-plugin"
 
 link() { # directory, methods...

@@ -6,7 +6,7 @@ import XenAPIPlugin
 import xapi.storage.log  # noqa: F401  (sends logging to SMlog)
 from xapi.storage.api.v5.volume import Sr_not_attached
 
-from msavol import workarounds
+from msavol import host, workarounds
 from msavol.array import ArrayError
 from msavol.disk import Disk
 from msavol.store import Store
@@ -25,12 +25,24 @@ def _on_disk(function):
 
 
 def answers(session, args):
-    """None if the array's management answers this host, else what is wrong."""
+    """None if this host can open these disks, else what is wrong."""
+    sr, *vdis = json.loads(args["args"])
     try:
-        Store(*json.loads(args["args"])).array.pool_space()
+        for vdi in vdis:
+            Disk(Store(sr), vdi).reachable()
         return json.dumps(None)
-    except ArrayError as e:
+    except (ArrayError, host.HostError) as e:
         return json.dumps(str(e))
+
+
+def let_go(session, args):
+    """Removes an unused volume that will be unmapped. Returns whether a disk has it open."""
+    sr, vol, wwn = json.loads(args["args"])
+    try:
+        store = Store(sr)
+    except Sr_not_attached:
+        return json.dumps(None)
+    return json.dumps(store.let_go(vol, wwn, lambda *_: host.forget(wwn)))
 
 
 def volume(session, args):
@@ -42,6 +54,8 @@ def volume(session, args):
 if __name__ == "__main__":
     XenAPIPlugin.dispatch({"switch": _on_disk(Disk.switch),
                            "attached": _on_disk(Disk.attached),
+                           "in_use": _on_disk(Disk.in_use),
+                           "let_go": let_go,
                            "flush_log": _on_disk(Disk.flush_log),
                            "give_up": _on_disk(workarounds.give_up),
                            "answers": answers, "volume": volume})

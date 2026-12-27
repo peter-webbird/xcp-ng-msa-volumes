@@ -2,9 +2,10 @@
 
   0       slot A  \\  a commit writes the slot that is not current, so a torn
   4 MiB   slot B  /   write can never lose the last good document
+  8 MiB   the same for a second, small document, see uses.py
   16 MiB  change logs, 1 MiB aligned
 
-Only the pool master writes the document. Any host may read it.
+Only the pool master writes the documents. Any host may read them.
 
 A change log is what tapdisk's -C option expects: a 48-byte header followed by
 one bit per 64 KiB, least significant bit first. A log counts as "everything
@@ -23,6 +24,7 @@ import struct
 
 MIB = 1 << 20
 SLOT = 4 * MIB
+SECOND = 2 * SLOT
 LOGS = 16 * MIB
 VOLUME_SIZE = 8192 * MIB  # thin, so this reserves nothing
 SECTOR = 4096
@@ -41,8 +43,9 @@ def _round_up(n, unit):
 
 
 class Meta:
-    def __init__(self, device):
+    def __init__(self, device, base=0):
         self.device = device
+        self.base = base
         self.seq = None
 
     # O_DIRECT, because other hosts must see writes at once. It needs aligned
@@ -74,13 +77,18 @@ class Meta:
     def _slot(self, index):
         """(seq, document bytes) or None if this slot is not valid."""
         magic, seq, length, digest = SLOT_HEADER.unpack(
-            self._read(index * SLOT, SLOT_HEADER.size))
+            self._read(self.base + index * SLOT, SLOT_HEADER.size))
         if magic != MAGIC or not 0 < length <= SLOT - SECTOR:
             return None
-        body = self._read(index * SLOT + SECTOR, length)
+        body = self._read(self.base + index * SLOT + SECTOR, length)
         if hashlib.sha256(struct.pack("<Q", seq) + body).digest() != digest:
             return None
         return seq, body
+
+    def blank(self):
+        """Whether nothing was ever written here."""
+        return not any(any(self._read(self.base + index * SLOT, SLOT_HEADER.size))
+                       for index in (0, 1))
 
     def load(self):
         # While the master commits, the newest slot can be unreadable and the other
@@ -105,12 +113,12 @@ class Meta:
         self._store(self.seq + 1, body)
 
     def format(self, doc):
-        self._write(0, bytes(SECTOR))
-        self._write(SLOT, bytes(SECTOR))
+        self._write(self.base, bytes(SECTOR))
+        self._write(self.base + SLOT, bytes(SECTOR))
         self._store(1, json.dumps(doc, sort_keys=True).encode())
 
     def _store(self, seq, body):
-        start = (seq % 2) * SLOT
+        start = self.base + (seq % 2) * SLOT
         digest = hashlib.sha256(struct.pack("<Q", seq) + body).digest()
         self._write(start + SECTOR, body)
         self._write(start, SLOT_HEADER.pack(MAGIC, seq, len(body), digest))

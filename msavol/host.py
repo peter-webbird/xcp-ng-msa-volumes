@@ -166,9 +166,9 @@ def _multipathed():
                            stdout=subprocess.DEVNULL) == 0
 
 
-def _wait_for_disk(scsi_id, lun):
+def _wait_for_disk(scsi_id, lun, patience=180):  # a busy host can be slow to find it
     mapper = "/dev/mapper/" + scsi_id
-    deadline = time.time() + 180  # a busy host can be slow to find it
+    deadline = time.time() + patience
     while time.time() < deadline:
         _scan(lun)
         for _ in range(10):
@@ -192,6 +192,27 @@ def _wait_for_disk(scsi_id, lun):
                     run("/usr/sbin/multipath", "-r", scsi_id)
             time.sleep(0.5)
     raise HostError("%s did not appear at LUN %d" % (scsi_id, lun))
+
+
+def find(wwn, lun, *patience):
+    """Returns the device of a volume that is mapped to this host already."""
+    with lock("lun"):
+        return _wait_for_disk("3" + wwn, lun, *patience)
+
+
+def forget(*wwns):
+    """Removes every local trace of volumes, but not their mapping."""
+    with lock("lun"):
+        _forget(*("3" + wwn for wwn in wwns))
+
+
+def lun_of(wwn):
+    return next(n for n, disk in _disks() if _scanned_identity(disk) == "3" + wwn)
+
+
+def present():
+    """The WWNs of all volumes that this host has found, also by itself when it booted."""
+    return {(_scanned_identity(disk) or "")[1:] for _, disk in _disks()}
 
 
 def connect(array, name, wwn):
@@ -226,17 +247,18 @@ def _unmap(array, name, current, mine):
     array.unmap(name, mine if hosts else list(current))
 
 
-def _forget(scsi_id):
-    """Removes every local device of a volume."""
-    mapper = "/dev/mapper/" + scsi_id
-    if os.path.exists(mapper):
-        with contextlib.suppress(HostError):  # all paths may be down
-            run("/usr/sbin/blockdev", "--flushbufs", mapper)
-        retry(lambda: run("/usr/sbin/multipath", "-f", scsi_id))
-        with contextlib.suppress(HostError):
-            run("/usr/sbin/multipath", "-w", scsi_id)
+def _forget(*scsi_ids):
+    """Removes every local device of these volumes."""
+    for scsi_id in scsi_ids:
+        mapper = "/dev/mapper/" + scsi_id
+        if os.path.exists(mapper):
+            with contextlib.suppress(HostError):  # all paths may be down
+                run("/usr/sbin/blockdev", "--flushbufs", mapper)
+            retry(lambda: run("/usr/sbin/multipath", "-f", scsi_id))
+            with contextlib.suppress(HostError):
+                run("/usr/sbin/multipath", "-w", scsi_id)
     for _, disk in _disks():
-        if scsi_id in (_scanned_identity(disk), _identity(disk)):
+        if _scanned_identity(disk) in scsi_ids or _identity(disk) in scsi_ids:
             with contextlib.suppress(HostError):  # the path may be down
                 run("/usr/sbin/blockdev", "--flushbufs", "/dev/" + disk)
             _drop(disk)

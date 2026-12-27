@@ -28,6 +28,7 @@ if "MSAVOL_HOST" in os.environ:
     host.scsi_hosts = lambda: HOSTS[NAME]["scsi"]
     host.initiators = lambda: HOSTS[NAME]["initiators"]
     cluster.is_master = lambda: HOSTS[NAME]["master"]
+    cluster.this_host = lambda: NAME
     disk.RESUME_AFTER = 3
     array.COPY_POLL = 0.1
     disk.UNMAP_AFTER = 1
@@ -65,10 +66,14 @@ if "MSAVOL_HOST" in os.environ:
         return visible(self, mine)
     array.Array.visible = lost
     away(array.Array, "pool_space", array.ArrayError("not yet"), "/no-unmap")
+    away(array.Array, "luns", array.ArrayError("not now"), "/no-share")
+    if os.path.exists(LAB + "/few-luns"):
+        with open(LAB + "/few-luns") as f:
+            host.LUNS = json.load(f)
     # tcm_loop adds and removes devices by itself when the array maps a volume,
     # rejects LUN scans, and loses count if the host deletes a device.
     host._scan = lambda lun: None
-    host._drop = lambda name: None
+    host._drop = lambda name: host._write("/sys/block/%s/device/rescan" % name, "1")
 
     def call_plugin(target, plugin, function, args):
         if HOSTS[target].get("down"):
@@ -84,7 +89,8 @@ if "MSAVOL_HOST" in os.environ:
 
     N = types.SimpleNamespace
     xenapi = N(
-        host=N(get_all=lambda: list(HOSTS), call_plugin=call_plugin),
+        host=N(get_all=lambda: list(HOSTS), call_plugin=call_plugin,
+               get_uuid=lambda h: h, get_name_label=lambda h: h),
         pool=N(get_all=lambda: ["pool"], get_master=lambda _: next(
             h for h in HOSTS if HOSTS[h]["master"])),
         secret=N(get_by_uuid=lambda u: u, get_value=lambda u: {"s-1": "sim"}[u]),
