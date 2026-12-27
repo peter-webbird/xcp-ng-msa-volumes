@@ -530,7 +530,7 @@ class SRs(api.SR_skeleton):
             path = host.sr_dir(sr) + "/sr.json"
             again = os.path.exists(path)
             host.save_json(path, dict(conf, meta_device=device, meta_wwn=wwn))
-            host.save_json(self._kept(sr), {"wwn": wwn, "lun": host.lun_of(wwn)})
+            self.keep(sr)
             store = Store(sr)
             doc = store.meta.load()
             if not again:  # later, a disk that is mapped but not open is about to be opened
@@ -544,6 +544,13 @@ class SRs(api.SR_skeleton):
     def _kept(name):
         """Where a host finds the SR after a reboot while the array's management is away."""
         return "%s/%s.json" % (host.KEPT, name)
+
+    @classmethod
+    def keep(cls, *srs):
+        """The package also calls this, for the SRs that are connected during an update."""
+        for sr in srs or [path.split("/")[-2] for path in glob.glob(host.sr_dir("*/sr.json"))]:
+            wwn = host.load_json(host.sr_dir(sr) + "/sr.json")["meta_wwn"]
+            host.save_json(cls._kept(sr), {"wwn": wwn, "lun": host.lun_of(wwn)})
 
     def _connect_meta(self, array, sr, vol):
         kept = host.load_json(self._kept(sr))
@@ -649,8 +656,11 @@ class SRs(api.SR_skeleton):
             log.warning("the sizes of %s are not up to date: %s", sr, e)
             return self._stat(info, *kept or (0, 0))
         if space != kept:
-            with host.lock("space-" + sr):
-                host.save_json(path, space)
+            try:
+                with host.lock("space-" + sr):
+                    host.save_json(path, space)
+            except OSError as e:  # dom0's disk is full
+                log.warning("could not keep the sizes of %s: %s", sr, e)
         return self._stat(info, *space)
 
     @staticmethod

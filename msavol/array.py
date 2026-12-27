@@ -389,4 +389,5 @@ class Array:
         if any(w.endswith(".*.*") for w in who):
             raise ArrayError("%s was mapped to a whole host group by hand; unmap it "
                              "there first" % name)
-        self.call("unmap", "volume", "initiator", ",".join(who), name)
+        # Also a caller in a hurry must not give up on what the array may still do.
+        self.call("unmap", "volume", "initiator", ",".join(who), name, timeout=180)

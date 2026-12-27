@@ -32,4 +32,6 @@ sh %{srcdir}/install.sh %{buildroot} %{lib}
 
 %post
 udevadm control --reload || :
+python3 -c 'from msavol.volumes import SRs; SRs.keep()' ||
+    echo "Restart this host once, while the array's management works." >&2
 echo "Run 'xe-toolstack-restart' to load the msa-vol storage type."

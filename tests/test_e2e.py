@@ -4,9 +4,11 @@ import glob
 import json
 import os
 import random
+import re
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 import unittest
@@ -1641,8 +1643,9 @@ class Uses(UsesCase):
         kept = "%s/b/etc/%s.json" % (lab.dir, lab.sr)  # there is none after an update
         os.unlink(kept)
         known = lab.call("b", "SR.stat", sr=lab.sr)  # XAPI asks this whenever it attaches
-        lab.call("b", "SR.detach", sr=lab.sr)
-        lab.call("b", "SR.attach", configuration=lab.conf)
+        with open("../rpm/xcp-ng-msa-volumes.spec") as f:
+            update = re.search("^python3 -c '(.*)'", f.read(), re.M).group(1)
+        subprocess.run([sys.executable, "-c", update], env=lab.env("b"), check=True)
         self.assertTrue(os.path.exists(kept))
         for flag in ("/no-login", "/no-answer"):  # refused, or packets are dropped
             open(lab.dir + flag, "w").close()
