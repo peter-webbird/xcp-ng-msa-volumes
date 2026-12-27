@@ -1672,6 +1672,8 @@ class Uses(UsesCase):
             if flag == "/no-login":
                 lab.call("b", "SR.attach", configuration=lab.conf)
                 self.assertEqual(lab.call("b", "SR.stat", sr=lab.sr), known)
+                os.unlink("%s/b/etc/%s-space.json" % (lab.dir, lab.sr))  # after an update
+                self.assertEqual(lab.call("b", "SR.stat", sr=lab.sr)["total_space"], 0)
                 self.assertEqual(lab.contents(disk, 2, "b"), [0, 1])
                 for _ in range(3):  # nor does the master wait for each deleted disk
                     lab.vol("destroy", spare.pop())

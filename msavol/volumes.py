@@ -646,13 +646,10 @@ class SRs(api.SR_skeleton):
         info, kept = store.meta.load()["sr"], None
         with contextlib.suppress(ValueError):  # damaged
             kept = host.load_json(path)
-        if kept:
-            store.array.patience = 20
+        store.array.patience = 20
         try:
             space = self._space(store.array)
         except msa.ArrayError as e:
-            if not kept and not isinstance(e, msa.ArrayAway):
-                raise
             log.warning("the sizes of %s are not up to date: %s", sr, e)
             return self._stat(info, *kept or (0, 0))
         if space != kept:
