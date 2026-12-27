@@ -530,11 +530,13 @@ class SRs(api.SR_skeleton):
                 raise VolumeError("%s belongs to another SR" % vol)
             # Our udev rule prevents this, but may be missing, or come too late in an initrd.
             raids = host.raids([rec["wwn"] for rec in doc["vdis"].values()])
-            if raids and not at_boot:  # HA must not fail because of one VM's disk
-                raise VolumeError(
-                    "this host itself runs the software RAID %s of a VM, which can damage "
-                    "it: mdadm --stop it, and check why 61-msavol.rules did not prevent it"
-                    % ", ".join(raids))
+            if raids:
+                error = ("this host itself runs the software RAID %s of a VM, which can damage "
+                         "it: mdadm --stop it, and check why 61-msavol.rules did not prevent it"
+                         % ", ".join(raids))
+                if not at_boot:  # HA must not fail because of one VM's disk
+                    raise VolumeError(error)
+                log.error(error)
             path = host.sr_dir(sr) + "/sr.json"
             again = os.path.exists(path)
             host.save_json(path, dict(conf, meta_device=device, meta_wwn=wwn))

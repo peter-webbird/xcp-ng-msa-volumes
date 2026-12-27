@@ -267,7 +267,7 @@ class Mappings(unittest.TestCase):
             found = glob.glob(top + "/md*/slaves/*")
             with mock.patch("glob.glob", lambda _: found):
                 for wwns, raids in ((["600a"], ["md1"]), (["600b", "600c"], ["md2", "md3"]),
-                                    (["600d"], []), ([], [])):
+                                    (["600d", None], []), ([None, "600a"], ["md1"])):
                     self.assertEqual(host.raids(wwns), raids)
 
     def test_a_group_is_never_unmapped(self):

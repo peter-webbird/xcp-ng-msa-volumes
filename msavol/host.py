@@ -192,7 +192,8 @@ def _wait_for_disk(scsi_id, lun, patience=180):  # a busy host can be slow to fi
                     run("/usr/sbin/multipath", "-a", "/dev/" + ours[0])
                     run("/usr/sbin/multipath", "-r", scsi_id)
             time.sleep(0.5)
-    raise HostError("%s did not appear at LUN %d" % (scsi_id, lun))
+    raise HostError("%s did not appear at LUN %d%s" % (scsi_id, lun, "".join(
+        ": this host's software RAID %s uses it" % md for md in raids([scsi_id[1:]]))))
 
 
 def find(wwn, lun, *patience):
@@ -218,7 +219,7 @@ def present():
 
 def raids(wwns):
     """The software RAIDs that this host itself runs on any of these volumes."""
-    found = set()
+    found, wwns = set(), list(filter(None, wwns))  # an unfinished volume has none yet
     for path in glob.glob("/sys/block/md*/slaves/*"):  # of a disk, partition or multipath
         for name in ("/device/wwid", "/../device/wwid", "/dm/uuid"):
             with contextlib.suppress(OSError):
