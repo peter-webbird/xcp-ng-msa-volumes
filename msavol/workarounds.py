@@ -31,7 +31,9 @@ STANDARD = frozenset()  # names of the workarounds that are off
 # After moving a disk whose VM is off away from here, XAPI never closes the new disk, and
 # keeps the move on record. When it starts the next time, it takes the move for unfinished
 # and deletes the new disk. DATA LOSS.
-# Gone with: xapi-project/xen-api#7334, merged to feature/sxm-v3, in no release yet.
+# Gone with: xapi-project/xen-api#7334, merged to feature/sxm-v3, in no release yet. Not with
+# it alone: it can close the new disk too early if something else closes the old one during a
+# live move, and records of earlier moves still delete disks. More patches are to be proposed.
 
 XAPI = "/var/run/nonpersistent"  # where it keeps what it attached and moves
 TIMEOUT = 600  # seconds for another host to close a disk

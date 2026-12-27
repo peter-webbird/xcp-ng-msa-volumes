@@ -231,8 +231,9 @@ original after a move that failed.
   host, XAPI also leaves the VM without the disk; the original is intact, attach it again.
 - The closing and the check use internals of XAPI, which an update may change; moves with
   the VM off then fail. XAPI's own fix (xapi-project/xen-api#7334) was in no release in
-  December 2026. Once XCP-ng has it, the [workaround](#workarounds)
-  `moved-disk-stays-open` can go.
+  December 2026, and is not enough alone. Keep the [workaround](#workarounds)
+  `moved-disk-stays-open` until a release has the rest too, see its comment in
+  `workarounds.py`.
 
 ### Warm migration
 
