@@ -8,8 +8,8 @@ hosts with a simulated array, over iSCSI with one and two paths. That includes X
 Orchestra's backup, replication, restore and warm migration, outages, host crashes,
 toolstack restarts and a full pool. Its array commands work on a real MSA 2060 (firmware
 IN210P003). The two have never been used together. **Not tested yet:** hosts with a real
-MSA, Fibre Channel, three hosts, HVM VMs such as Windows (the lab's were PV), and runs of
-days.
+MSA, Fibre Channel, three hosts, HVM VMs such as Windows (the lab's were PV), more than 40
+disks mapped at once, and runs of days.
 
 **XCP-ng 9.0 Alpha:** on two hosts, starting, stopping, restarts, snapshots, live migration,
 moves, graphs, lost paths and a full pool passed. **Backups with Xen Orchestra and
@@ -284,7 +284,8 @@ it. With the setting, it worked in the lab.
   `/usr/lib/udev/rules.d/61-msavol.rules` is for. If one runs anyway, the SR does not connect
   to that host. After a reboot, Xen Orchestra only shows it as disconnected: connect it by
   hand to see the error, which names the RAID. Stop it with `mdadm --stop /dev/<name>`, and check
-  the VM's RAID, as the host may have written to it. XCP-ng itself does not start a VM's LVM.
+  the VM's RAID, as the host may have written to it. Hosts that boot from a software RAID of
+  their own were not tested; there, one could start before the rule is loaded. XCP-ng itself does not start a VM's LVM.
   Do not run `vgchange -ay` without a name on a host.
 - Array volumes are deleted only because the driver's records say so, never because
   a record is missing. Records are written before and after each change, in two
@@ -372,10 +373,11 @@ commands as the MSA.
        iscsiadm -m node -p <its IP> --login
 
 4. Install the driver. For the simulator's disks, replace `600c0ff` with `6001405` in
-   `/usr/lib/udev/rules.d/61-msavol.rules` on both hosts. Then create the SR as above, plus `device-config:min_free_gib=1`
-   if the disk is smaller than about 400 GiB (only the simulator allows that).
+   `/usr/lib/udev/rules.d/61-msavol.rules` on both hosts. Then create the SR as above, plus
+   `device-config:min_free_gib=1` if the disk is smaller than about 400 GiB (only the
+   simulator allows that).
 
-Then check, in this order (on 25 December 2026 all of it was done, except the last item,
+Then check, in this order (by 28 December 2026 all of it was done, except the last item,
 about the heartbeat disk with multipathing): start a VM; live-migrate it; snapshot it under load;
 revert; grow a disk after the revert; replicate it with Xen Orchestra twice and see
 that the second run is incremental; move the disk of a running, unimportant VM from
