@@ -309,7 +309,7 @@ from being used are no workarounds, and stay.
 | `late-attach` | A live migration kills the VM if the array's management does not answer |
 | `silent-give-up` | A move that XAPI gave up long ago can stop the VM later, or prevent snapshots |
 | `stale-mirror` | After a failed or cancelled live move to here, the next one can end with the VM stopped |
-| `copies-stay-open` | After a toolstack restart during a move to here, the next move of the VM fails |
+| `copies-stay-open` | After a move to here that failed, the next move of the VM can fail, and deleting the copies can stall `lvs`, and so every LVM SR, on a host |
 | `stat-before-close` | A VM's disk stays open if the VM is stopped while the storage is away |
 | `tapdisk-sleeps` | A snapshot can pause a VM for up to 10 minutes |
 | `replica-read-only` | Replicas on other SRs cannot be written by Xen Orchestra |

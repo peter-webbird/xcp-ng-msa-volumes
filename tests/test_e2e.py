@@ -306,8 +306,10 @@ class SharedDisks(Case):
         lab.vol("destroy", clone["key"])
         self.refused("shared disk", lab.call, "b", "Data.mirror", domain="1",
                      uri="msa://%s/%s" % (lab.sr, disk), remote="nbd+unix:///x?socket=x")
-        lab.unplug("b", disk)
-        lab.vol("destroy", disk)
+        lab.plug("a", disk)
+        lab.vol("destroy", disk)  # xapi allows that only if it has lost track of who uses it
+        for host in "ab":
+            self.assertRaises(FileNotFoundError, lab.disk_state, host, disk)
 
     def test_ha_disks_are_attached_at_boot(self):
         """Before xapi runs, also if the last shutdown was orderly."""

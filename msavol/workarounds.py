@@ -205,7 +205,9 @@ def close_before_delete(store, vdi, rec):
     if "copies-stay-open" in STANDARD:
         return
     if rec["rw"]:
-        cluster.ask_hosts("give_up", store.sr, vdi, True)
+        _, sure = cluster.ask_hosts("give_up", store.sr, vdi, True)
+        if not sure:
+            log.warning("%s is deleted, but a host may still have it open", vdi)
 
 
 def close_incomplete_base(base, domain):
@@ -216,19 +218,20 @@ def close_incomplete_base(base, domain):
 
 
 def give_up(d, deleted=False):
-    """Closes a disk whose move to here has failed, and its base. Returns whether it did:
-    not if something else has the disk open, unless the disk is deleted. Then its device
-    would only hang, and with it all that looks at every device, such as lvs."""
+    """Closes a disk whose move to here has failed, and its base. Not if something else has
+    the disk open, unless the disk is deleted. Then its device would only hang, and with it
+    all that looks at every device, such as lvs. Returns nothing, so that ask_hosts() waits
+    for all hosts."""
     st = host.load_json(d.path)
     if not st:
         rec = d.meta.load()["vdis"].get(d.vdi)
         if rec and rec["vol"] and host.has_device(rec["wwn"]):
             log.warning("%s: an attach was interrupted", d.vdi)
             d.store.disconnect_unused(rec["vol"], rec["wwn"])
-        return False
+        return
     if not deleted and not all(
             name.startswith(("MIR", "CP", "move-")) for name in st["domains"]):
-        return False
+        return
     bases, state = [], d.move.load()
     if state and not state["base"]:  # xapi may have opened it, but not connected yet
         bases = [(vdi, "CP" + name[3:]) for name in st["domains"]
@@ -240,7 +243,6 @@ def give_up(d, deleted=False):
     _close(d, st)
     for vdi, domain in bases:
         d.sibling(vdi).detach(domain)
-    return True
 
 
 def _close(d, st):
