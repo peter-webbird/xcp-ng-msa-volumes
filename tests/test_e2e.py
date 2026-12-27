@@ -1818,7 +1818,7 @@ class Luns(UsesCase):
         lab.save_hosts()
         gone = disks.pop(0)
         lab.vol("destroy", gone)
-        self.assertEqual([h["luns"] for h in self.uses()["held"].values()], [[lun]])
+        self.assertEqual([h["lun"] for h in self.uses()["held"].values()], [lun])
         self.assertEqual(lab.plug("a", disks[1]).read(0), 2)  # b cannot reach that
         self.assertRaises(KeyError, self.lun, disks[1])
         lab.unplug("a", disks[1])

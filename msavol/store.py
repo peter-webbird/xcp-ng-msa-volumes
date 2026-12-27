@@ -79,8 +79,6 @@ class Store:
                     if rec["pending"]:
                         self.array.abort_copy(rec["vol"])
                     try:
-                        if rec.get("unsure"):
-                            self._hold_luns(rec)
                         self.array.delete(rec["vol"], rec["wwn"], bool(rec["parent"]))
                     except msa.ArrayAway as e:  # so do not wait for it again for each
                         log.warning("will retry deleting: %s", e)
@@ -96,14 +94,6 @@ class Store:
                     progress = True
                     self.meta.commit(doc)
         self.meta.commit(doc)
-
-    def _hold_luns(self, rec):
-        """A host that did not answer may still write there."""
-        luns = self.array.luns().get(rec["vol"])
-        if luns:
-            with self.uses.editing() as uses:
-                uses["held"][rec["vol"]] = {"wwn": rec["wwn"],
-                                            "luns": sorted(set(luns.values()))}
 
     @staticmethod
     def _forget_snapshot(doc, key):

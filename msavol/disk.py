@@ -292,8 +292,7 @@ class Disk:
                 self.store.disconnect(st["vol"], st["wwn"])
             except (OSError, MetaError, ArrayError, host.HostError) as e:
                 log.warning("left %s mapped for now: %s", st["vol"], e)
-                p = self.background("unmap", st["vol"], st["wwn"])
-                host.leave_service_cgroup(p.pid)
+                self.background("unmap", st["vol"], st["wwn"])
 
     # -- moving to and from other SRs, see move.py ---------------------------
 
@@ -363,7 +362,7 @@ class Disk:
             self._stop_sending()
         with host.lock(self.vdi):
             st = host.load_json(self.path)
-            if not st or not st["active"]:
+            if not st or not st["active"] or st.get("read_only"):
                 return False
             self._switch(st)
             return True
@@ -399,10 +398,11 @@ class Disk:
         host.save_json(self.path, st)
 
     def background(self, task, *args):
-        return subprocess.Popen(
+        p = subprocess.Popen(
             [sys.executable, "-m", "msavol.disk", task, self.store.sr] + list(args),
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
+        host.leave_service_cgroup(p.pid)  # to survive a toolstack restart
 
     def attached(self):
         """Waits for an attach that is under way."""
@@ -470,10 +470,7 @@ def _use(sr, vdi, me, use):
 
 
 def _used(sr, vdi, use):
-    for _ in range(20):
-        with contextlib.suppress(Exception):
-            return cluster.on_master("Volumes", "used", sr, [vdi, use])
-        time.sleep(USE_AGAIN)
+    cluster.on_master("Volumes", "used", sr, [vdi, use])
 
 
 def _give_up(sr, vdi):

@@ -180,8 +180,7 @@ def _moving_tasks(vdi):
 # next move of the same VM, as XAPI uses the same names again. Nor does it close the disks
 # of a VM that could not start at the end of a move, before it deletes them.
 # Gone with: nothing known. XAPI would have to clean up when it starts.
-# Goes with it: "give_up" in disk.py and plugin/msavol, Move.over() and
-# host.has_device().
+# Goes with it: "give_up" in disk.py and plugin/msavol, and Move.over().
 
 def receive_failed(d):
     """In the process that receives a disk, once its move has failed. It outlives the

@@ -367,7 +367,8 @@ commands as the MSA.
        iscsiadm -m node -p <its IP> --op update -n node.startup -v automatic
        iscsiadm -m node -p <its IP> --login
 
-4. Install the driver and create the SR as above, plus `device-config:min_free_gib=1`
+4. Install the driver. For the simulator's disks, replace `600c0ff` with `6001405` in
+   `/usr/lib/udev/rules.d/61-msavol.rules` on both hosts. Then create the SR as above, plus `device-config:min_free_gib=1`
    if the disk is smaller than about 400 GiB (only the simulator allows that).
 
 Then check, in this order (on 25 December 2026 all of it was done, except the last item,

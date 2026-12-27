@@ -205,7 +205,18 @@ class Mappings(unittest.TestCase):
         with mock.patch.multiple(host, initiators=lambda: [], find=lambda *a: None), \
                 mock.patch.object(array, "Array", lambda *args: a):
             volumes.SRs._add_paths(store, "meta", "wwn")
-        self.assertEqual(made, [("meta", 4, ["w2"]), ("one", 5, ["w2"])])
+        self.assertEqual(made, [("one", 5, ["w2"]), ("meta", 4, ["w2"])])
+
+    def test_luns_held_for_any_sr_are_not_used(self):
+        """Two SRs of this driver have the same hosts, and so the same LUNs."""
+        held = {"one": {"v": {"wwn": "w", "lun": 64}}, "two": {"u": {"wwn": "x", "lun": 65}}}
+        stores = {sr: mock.Mock(sr=sr) for sr in held}
+        for sr, store in stores.items():
+            store.uses.load.return_value = {"luns": {}, "used": {}, "held": held[sr]}
+        with mock.patch.object(volumes, "Store", stores.get), \
+                mock.patch.multiple(host, LUNS=range(64, 69), OWN_LUNS=1), \
+                mock.patch("glob.glob", lambda _: ["/x/one/sr.json", "/x/two/sr.json"]):
+            self.assertEqual(volumes.Volumes._free_lun(stores["one"], {66}), 67)
 
     def test_lun_choice_avoids_the_groups_luns(self):
         a = self.array([("OtherLun", str(n), "g1", "G.*.*") for n in host.LUNS

@@ -3,7 +3,7 @@ while the array's management is away, but not on two hosts at once.
 
   luns  {array volume: LUN}, for each that is mapped to all hosts at the same LUN
   used  {disk: {"host": UUID, "id": of this use}}, for each that a host may write to
-  held  {array volume: {"wwn", "luns"}}, for each that was deleted while a host did not
+  held  {array volume: {"wwn", "lun"}}, for each that was deleted while a host did not
         answer. If that host still writes to it, no other volume may be at that LUN.
 
 A document of its own on the metadata volume, because the SR's records are locked for hours

@@ -93,8 +93,10 @@ class Volumes(api.Volume_skeleton):
         store.meta.commit(doc)
         if not workarounds.close_before_delete(store, key, rec):
             log.warning("%s is deleted, but a host may still have it open", key)
-            rec["unsure"] = True
-            store.meta.commit(doc)
+            with store.uses.editing() as uses:
+                if rec["vol"] in uses["luns"]:
+                    uses["held"][rec["vol"]] = {"wwn": rec["wwn"],
+                                                "lun": uses["luns"][rec["vol"]]}
         store.collect(doc)
 
     @changes
@@ -262,7 +264,8 @@ class Volumes(api.Volume_skeleton):
     @staticmethod
     def _free_lun(store, taken):
         uses = store.uses.load()
-        held = {lun for old in uses["held"].values() for lun in old["luns"]}
+        held = {old["lun"] for path in glob.glob(host.sr_dir("*") + "/sr.json")
+                for old in Store(path.split("/")[-2]).uses.load()["held"].values()}
         free = [n for n in host.LUNS[:-host.OWN_LUNS] if n not in taken | held]
         if free:
             return random.choice(free)  # avoids reusing one just released
@@ -584,12 +587,15 @@ class SRs(api.SR_skeleton):
             old = [luns[meta][i] for i in mine if i not in new]
             if not new or not old:
                 return
-            array.map(meta, old[0], new)
-            host.find(wwn, old[0], 30)  # adds the path
             for vol, lun in store.uses.load()["luns"].items():
                 missing = [i for i in new if i not in luns.get(vol, {})]
                 if vol in luns and missing:
-                    array.map(vol, lun, missing)
+                    try:
+                        array.map(vol, lun, missing)
+                    except msa.ArrayError as e:
+                        log.warning("%s lacks a path to this host: %s", vol, e)
+            array.map(meta, old[0], new)  # last, as this is what the next reboot looks at
+            host.find(wwn, old[0], 30)  # adds the path
         except (msa.ArrayError, host.HostError) as e:
             log.warning("could not check this host's paths: %s", e)
 
@@ -607,8 +613,9 @@ class SRs(api.SR_skeleton):
             if self._open_disks(sr):
                 raise VolumeError("disks of this SR are still attached")
             with contextlib.suppress(Exception):  # XAPI may be stopping
-                cluster.in_time(10, cluster.on_master, "Volumes", "host_unused", sr,
-                                [cluster.this_host()])
+                me = cluster.this_host()
+                if any(u["host"] == me for u in store.uses.load()["used"].values()):
+                    cluster.in_time(10, cluster.on_master, "Volumes", "host_unused", sr, [me])
             # It stays mapped, like the disks: XAPI also does this before a host reboots.
             host.forget(store.conf["meta_wwn"])
             os.unlink(host.sr_dir(sr) + "/sr.json")
