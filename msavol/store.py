@@ -100,8 +100,9 @@ class Store:
     def _hold_luns(self, rec):
         """A host that did not answer may still write there."""
         luns = set(self.array.luns().get(rec["vol"], {}).values())
-        with self.uses.editing() as uses:
-            uses["held"][rec["vol"]] = {"wwn": rec["wwn"], "luns": sorted(luns)}
+        if luns:  # else an earlier try got as far as unmapping it
+            with self.uses.editing() as uses:
+                uses["held"][rec["vol"]] = {"wwn": rec["wwn"], "luns": sorted(luns)}
 
     def held_luns(self):
         """Of all SRs, as they are on the same hosts."""

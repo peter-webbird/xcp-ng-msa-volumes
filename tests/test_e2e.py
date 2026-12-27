@@ -1840,7 +1840,11 @@ class HeldLuns(UsesCase):
         lab.plug("b", old)
         lun = self.lun(old)
         self.down("b")
-        lab.vol("destroy", old)
+        vol = lab.document()["vdis"][old]["vol"]
+        lab.vol("destroy", old, crash="no-delete")
+        lab.api("unmap/volume/" + vol)  # a try that only got as far as this
+        lab.vol("destroy", lab.create())  # tries again
+        self.assertNotIn(vol, lab.array_state())
         self.assertIn([lun], self.held())
         lab.plug("a", first)
         self.assertNotEqual(self.lun(first), lun)
