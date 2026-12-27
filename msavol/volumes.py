@@ -91,7 +91,10 @@ class Volumes(api.Volume_skeleton):
             store.switch_log(doc, key, None)
         store._forget_snapshot(doc, key)
         store.meta.commit(doc)
-        workarounds.close_before_delete(store, key, rec)
+        if not workarounds.close_before_delete(store, key, rec):
+            log.warning("%s is deleted, but a host may still have it open", key)
+            rec["unsure"] = True
+            store.meta.commit(doc)
         store.collect(doc)
 
     @changes
@@ -244,6 +247,8 @@ class Volumes(api.Volume_skeleton):
             now = {i: lun for i, lun in luns.get(vol, {}).items() if i in hosts}
             if len(set(now.values())) > 1 or taken & set(now.values()):
                 log.warning("%s cannot have one LUN on all hosts: %s", vol, now)
+                with store.uses.editing() as uses:
+                    uses["luns"].pop(vol, None)
                 return None
             lun = next(iter(now.values())) if now else self._free_lun(store, taken)
             if hosts - set(now):
@@ -256,21 +261,38 @@ class Volumes(api.Volume_skeleton):
 
     @staticmethod
     def _free_lun(store, taken):
-        free = [n for n in host.LUNS if n not in taken]
+        uses = store.uses.load()
+        held = {lun for old in uses["held"].values() for lun in old["luns"]}
+        free = [n for n in host.LUNS[:-host.OWN_LUNS] if n not in taken | held]
         if free:
             return random.choice(free)  # avoids reusing one just released
-        used = store.uses.load()["used"]
+
+        def let_go(vol, wwn):
+            opened, sure = cluster.ask_hosts("let_go", store.sr, vol, wwn)
+            if not sure:  # and it takes long, so do not ask for the next one
+                raise host.HostError("no free LUN left, and a host does not answer")
+            return not opened
+        for vol, old in uses["held"].items():
+            if let_go(vol, old["wwn"]):
+                with store.uses.editing() as uses:
+                    del uses["held"][vol]
+                return Volumes._free_lun(store, taken)
         for key, rec in store.meta.load()["vdis"].items():
-            vol, lun = rec["vol"], store.uses.load()["luns"].get(rec["vol"])
-            if lun is None or key in used:
+            vol, lun = rec["vol"], uses["luns"].get(rec["vol"])
+            if lun is None or key in uses["used"]:
                 continue
-            with store.uses.editing() as uses:  # first, so that no host finds it any more
-                del uses["luns"][vol]
-            if cluster.ask_hosts("let_go", store.sr, vol, rec["wwn"]) == (None, True):
+            with store.uses.editing() as now:  # first, so that no host finds it any more
+                del now["luns"][vol]
+            unused = False
+            try:
+                unused = let_go(vol, rec["wwn"])
+            finally:
+                if not unused:
+                    with store.uses.editing() as now:
+                        now["luns"][vol] = lun
+            if unused:
                 store.array.unmap_all(vol)
                 return lun
-            with store.uses.editing() as uses:
-                uses["luns"][vol] = lun
         raise host.HostError("no free LUN left")
 
     @changes_uses
@@ -282,9 +304,9 @@ class Volumes(api.Volume_skeleton):
                 problem = self._still_used(store.sr, key, used["host"])
                 if problem:
                     return problem
-            disks = store.meta.load()["vdis"]
             with store.uses.editing() as uses:
                 if uses["used"].get(key) == used:  # else someone was faster
+                    disks = store.meta.load()["vdis"]
                     uses["used"] = {k: u for k, u in uses["used"].items() if k in disks}
                     uses["used"][key] = {"host": me, "id": use}
                     return None
@@ -309,8 +331,8 @@ class Volumes(api.Volume_skeleton):
                 del uses["used"][key]
 
     @changes_uses
-    def host_died(self, store, uuid):
-        """XAPI has declared it dead: it was fenced, or the administrator says so."""
+    def host_unused(self, store, uuid):
+        """It has detached the SR, or XAPI has declared it dead."""
         with store.uses.editing() as uses:
             uses["used"] = {k: u for k, u in uses["used"].items() if u["host"] != uuid}
 
@@ -513,6 +535,7 @@ class SRs(api.SR_skeleton):
             doc = store.meta.load()
             if not again:  # later, a disk that is mapped but not open is about to be opened
                 self._clean_up(store, doc)
+                self._add_paths(store, vol, wwn)
             if cluster.is_master() and not at_boot:  # another host may be the master now
                 store.collect(doc)
         return sr
@@ -551,6 +574,26 @@ class SRs(api.SR_skeleton):
             log.warning("some volumes stay mapped: %s", e)
 
     @staticmethod
+    def _add_paths(store, meta, wwn):
+        """After a reboot: this host may have got another HBA."""
+        array = msa.Array(store.sr, store.conf)
+        array.patience = 20  # it can wait for the next time
+        try:
+            mine, luns = array.known_initiators(host.initiators()), array.luns()
+            new = [i for i in mine if i not in luns.get(meta, {})]
+            old = [luns[meta][i] for i in mine if i not in new]
+            if not new or not old:
+                return
+            array.map(meta, old[0], new)
+            host.find(wwn, old[0], 30)  # adds the path
+            for vol, lun in store.uses.load()["luns"].items():
+                missing = [i for i in new if i not in luns.get(vol, {})]
+                if vol in luns and missing:
+                    array.map(vol, lun, missing)
+        except (msa.ArrayError, host.HostError) as e:
+            log.warning("could not check this host's paths: %s", e)
+
+    @staticmethod
     def _open_disks(sr):
         return [f[:-5] for f in os.listdir(host.sr_dir(sr))
                 if f.endswith(".json") and f != "sr.json"]
@@ -563,6 +606,9 @@ class SRs(api.SR_skeleton):
                 return
             if self._open_disks(sr):
                 raise VolumeError("disks of this SR are still attached")
+            with contextlib.suppress(Exception):  # XAPI may be stopping
+                cluster.in_time(10, cluster.on_master, "Volumes", "host_unused", sr,
+                                [cluster.this_host()])
             # It stays mapped, like the disks: XAPI also does this before a host reboots.
             host.forget(store.conf["meta_wwn"])
             os.unlink(host.sr_dir(sr) + "/sr.json")

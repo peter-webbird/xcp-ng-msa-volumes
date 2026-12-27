@@ -38,16 +38,20 @@ Things to know before choosing it:
 - **Taking a snapshot, creating a disk and the first start of a VM need the array's
   management network.** Running VMs do not, and later starts, reboots, live migrations and
   restarts of hosts do not either. Exceptions: a VM needs it once more after a revert or
-  after a clone was grown, and a disk that nobody used for long may have given its LUN away
-  (see below). Moving disks away from this SR works without it.
+  after a clone was grown, on a new or reinstalled host (where it also takes 30 seconds
+  longer for each disk), and if its disk gave its LUN away (see below). A VM whose disks are
+  reset at each start always needs it. Moving disks away from this SR works without it.
+  `xe pbd-plug` on the master reports an error then, but does connect the SR.
 - Before a live migration, the driver checks that the target host can open the disks, and
   stops it otherwise; the VM runs on. If a VM is lost in a migration all the same, it can
   neither be started nor shut down: run `xl destroy <domid>` and `xe-toolstack-restart` on
   the host it came from, then start it.
-- **About 190 disks can be in use at once** in the whole pool, for all SRs of this driver
-  together. All hosts see a disk at the same LUN, and the driver uses LUN 64 to 254. When
-  all are taken, a disk that no host has open gives its LUN away, and gets another one the
-  next time. That only works while all hosts answer.
+- **About 160 disks can be mapped to all hosts at once,** for all SRs of this driver
+  together, as all hosts see a disk at the same LUN. When all these LUNs are taken, a disk
+  that no host has open gives its LUN away, and gets another one the next time. That only
+  works while all hosts answer. Otherwise, or if more disks are in use, a disk is only
+  mapped to the host that opens it, for which each host has another 30 LUNs, which it also
+  uses to read snapshots. Such a disk needs the array's management at each start.
 - **After a host has died without high availability,** its VMs only start elsewhere once
   XCP-ng knows that it is dead: `xe host-declare-dead uuid=<host>`. `xe vm-reset-powerstate`
   is not enough. Be sure that the host is off, or two hosts may write to one disk.
@@ -120,7 +124,8 @@ VM they belong to is in the [backup](#disaster-recovery), if there is one.
 
 **Never connect an SR to two pools at the same time.** Neither notices the other in time,
 and both write to its records. Disconnect it from the old pool first, or be sure that
-its hosts are off for good.
+its hosts are off for good. The SR's volumes stay mapped to the old hosts, so unmap them on
+the array: `unmap volume <volumes>`, for all whose names begin with the SR's prefix.
 
 List the SRs in a pool of the array. This only reads:
 
@@ -313,8 +318,8 @@ The interface's documentation, a draft, advises against some things that the dri
   disk's change log, so the pool master has to reach that host at each snapshot. XCP-ng's
   own drivers do the same. XAPI also keeps the array's password. All of that is in
   `cluster.py`.
-- **The Datapath part knows the SR's records**, because each disk is mapped to a host only
-  while it is in use there, and because of the change logs.
+- **The Datapath part knows the SR's records**, because they say where a disk is mapped and
+  which host uses it, and because of the change logs.
 - **Closing or detaching a disk can fail**, if that ends the move of the disk, and the new
   one lacks something. Otherwise XAPI would delete the original.
 - **An SR with disks is not deleted**, instead of deleting them too.
@@ -369,8 +374,9 @@ Then check, in this order (on 25 December 2026 all of it was done, except the la
 about the heartbeat disk with multipathing): start a VM; live-migrate it; snapshot it under load;
 revert; grow a disk after the revert; replicate it with Xen Orchestra twice and see
 that the second run is incremental; move the disk of a running, unimportant VM from
-an LVM SR to this one and back, while it writes; pull the power of the host running it
-and start it on the other; restart the pool master's toolstack during snapshots; fill
+an LVM SR to this one and back, while it writes; pull the power of the host running it,
+run `xe host-declare-dead` and start it on the other; make the array's management
+unreachable, restart a host and start VMs on it; restart the pool master's toolstack during snapshots; fill
 the pool past `min_free_gib`; enable high availability, reboot a host, then pull its
 power; back up the VMs' definitions, connect the SR to a newly installed pool and restore
 them there; enable multipathing and repeat, and after a reboot with high availability on,

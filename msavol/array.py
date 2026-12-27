@@ -35,6 +35,10 @@ class ArrayError(Exception):
     pass
 
 
+class ArrayAway(ArrayError):
+    """No controller answers."""
+
+
 def _base36(value):
     out = ""
     while value:
@@ -163,7 +167,7 @@ class Array:
                 time.sleep(3)
             elif slow and patience < 180:  # maybe all are just very slow
                 busy, patience = True, 180
-        raise ArrayError("no controller reachable: " + "; ".join(errors))
+        raise ArrayAway("no controller reachable: " + "; ".join(errors))
 
     def _logout(self):
         if self.conn is None or time.time() - self.used > 2:

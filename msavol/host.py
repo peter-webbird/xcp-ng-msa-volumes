@@ -16,8 +16,9 @@ log = logging.getLogger("msavol")
 
 RUN = "/var/run/msavol"
 STATISTICS = "/dev/sm/phy"
-KEPT = "/etc/msavol"  # passwords, see volumes._password()
+KEPT = "/etc/msavol"  # passwords, and where SRs are: volumes._password(), SRs._kept()
 LUNS = range(64, 255)  # clear of hand-made mappings; some HBAs stop at 255
+OWN_LUNS = 30  # the last ones, for what is mapped to one host only
 SCSI_ID = "/usr/lib/udev/scsi_id"
 
 
@@ -235,7 +236,7 @@ def connect(array, name, wwn):
             free = [n for n in LUNS if n not in used]
             if not free:
                 raise HostError("no free LUN left on this host")
-            lun = random.choice(free)  # avoids reusing one just released
+            lun = random.choice(free[-OWN_LUNS:])  # avoids reusing one just released
             array.map(name, lun, mine)
         return _wait_for_disk("3" + wwn, lun)
 

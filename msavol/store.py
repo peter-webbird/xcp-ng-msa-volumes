@@ -79,7 +79,12 @@ class Store:
                     if rec["pending"]:
                         self.array.abort_copy(rec["vol"])
                     try:
+                        if rec.get("unsure"):
+                            self._hold_luns(rec)
                         self.array.delete(rec["vol"], rec["wwn"], bool(rec["parent"]))
+                    except msa.ArrayAway as e:  # so do not wait for it again for each
+                        log.warning("will retry deleting: %s", e)
+                        return self.meta.commit(doc)
                     except msa.ArrayError as e:
                         log.warning("will retry deleting %s: %s", rec["vol"], e)
                         continue
@@ -91,6 +96,14 @@ class Store:
                     progress = True
                     self.meta.commit(doc)
         self.meta.commit(doc)
+
+    def _hold_luns(self, rec):
+        """A host that did not answer may still write there."""
+        luns = self.array.luns().get(rec["vol"])
+        if luns:
+            with self.uses.editing() as uses:
+                uses["held"][rec["vol"]] = {"wwn": rec["wwn"],
+                                            "luns": sorted(set(luns.values()))}
 
     @staticmethod
     def _forget_snapshot(doc, key):
@@ -188,7 +201,8 @@ class Store:
         if not rec["rw"]:
             return host.connect(self.array, vol, wwn)
         lun = self.uses.load()["luns"].get(vol)
-        if host.has_device(wwn):  # left by a crash, and maybe from before the disk grew
+        # Left by a crash, and maybe from before the disk grew?
+        if host.has_device(wwn) and not self.opened(vol):
             host.forget(wwn)
         if lun is not None:
             try:
@@ -213,12 +227,15 @@ class Store:
         else:
             host.disconnect(self.array, vol, wwn)
 
+    def opened(self, vol):
+        """Whether a disk has it open: maybe another one than before, see swap()."""
+        return any((host.load_json(path) or {}).get("vol") == vol
+                   for path in glob.glob(host.sr_dir(self.sr) + "/*.json"))
+
     def let_go(self, vol, wwn, disconnect):
-        """Unless a disk has it open: maybe another one than before, see swap(). Returns
-        whether one has."""
+        """Unless a disk has it open. Returns whether one has."""
         with host.lock(vol):
-            if any((host.load_json(path) or {}).get("vol") == vol
-                   for path in glob.glob(host.sr_dir(self.sr) + "/*.json")):
+            if self.opened(vol):
                 return True
             disconnect(vol, wwn)
         return False

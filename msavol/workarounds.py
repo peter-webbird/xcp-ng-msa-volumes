@@ -205,12 +205,10 @@ def close_earlier_tries(d, domain):
 
 
 def close_before_delete(store, vdi, rec):
-    if "copies-stay-open" in STANDARD:
-        return
-    if rec["rw"]:
-        _, sure = cluster.ask_hosts("give_up", store.sr, vdi, True)
-        if not sure:
-            log.warning("%s is deleted, but a host may still have it open", vdi)
+    """Returns whether no host has it open any more."""
+    if "copies-stay-open" in STANDARD or not rec["rw"]:
+        return True
+    return cluster.ask_hosts("give_up", store.sr, vdi, True)[1]
 
 
 def close_incomplete_base(base, domain):

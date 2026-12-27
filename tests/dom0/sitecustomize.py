@@ -31,7 +31,7 @@ if "MSAVOL_HOST" in os.environ:
     cluster.this_host = lambda: NAME
     disk.RESUME_AFTER = 3
     array.COPY_POLL = 0.1
-    disk.UNMAP_AFTER = 1
+    disk.UNMAP_AFTER = disk.USE_AGAIN = 1
     move.BRIEF, move.TIMEOUT, workarounds.RECONNECT = 1 << 20, 5, 2
 
     def away(owner, name, error, flag="/outage"):
@@ -69,7 +69,7 @@ if "MSAVOL_HOST" in os.environ:
     away(array.Array, "luns", array.ArrayError("not now"), "/no-share")
     if os.path.exists(LAB + "/few-luns"):
         with open(LAB + "/few-luns") as f:
-            host.LUNS = json.load(f)
+            host.LUNS, host.OWN_LUNS = json.load(f), 1
     # tcm_loop adds and removes devices by itself when the array maps a volume,
     # rejects LUN scans, and loses count if the host deletes a device.
     host._scan = lambda lun: None

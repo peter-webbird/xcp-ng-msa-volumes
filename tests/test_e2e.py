@@ -1599,24 +1599,33 @@ class Outages(Case):
                 lab.unplug("a", disk)
 
 
-# As it should be once the bugs are fixed. XAPI's part is not simulated, so this shows that
-# each workaround can be left out, not that it is no longer needed.
 
-class Uses(Case):
-    number = 22
+class UsesCase(Case):
+    def uses(self):
+        with open("%s/a/run/%s/sr.json" % (self.lab.dir, self.lab.sr)) as f:
+            return uses.Uses(self.lab.sr, json.load(f)["meta_device"]).load()
 
     def used(self):
-        with open("%s/a/run/%s/sr.json" % (self.lab.dir, self.lab.sr)) as f:
-            return uses.Uses(self.lab.sr, json.load(f)["meta_device"]).load()["used"]
+        return self.uses()["used"]
+
+    def lun(self, disk):
+        return self.uses()["luns"][self.lab.document()["vdis"][disk]["vol"]]
+
+    def uri(self, disk):
+        return "msa://%s/%s" % (self.lab.sr, disk)
 
     def script(self, name, *args):
         return subprocess.run([self.lab.dir + "/root/etc/xapi.d/" + name] + list(args),
                               env=self.lab.env("a"), stdout=subprocess.PIPE,
                               universal_newlines=True)
 
+
+class Uses(UsesCase):
+    number = 22
+
     def test_vms_start_without_the_management(self):
         lab = self.lab
-        disk, new = lab.create(), lab.create()
+        disk, new, *spare = [lab.create() for _ in range(5)]
         lab.plug("a", disk).write(1, 1)
         for flag in ("/no-login", "/no-answer"):  # refused, or packets are dropped
             open(lab.dir + flag, "w").close()
@@ -1630,6 +1639,10 @@ class Uses(Case):
                 for d, code in ((disk, 0), (new, 2)):
                     self.assertEqual(self.script(
                         hook, "-vmuuid", "b %s/%s" % (lab.sr, d)).returncode, code)
+                open(lab.dir + "/outage", "w").close()  # b's paths are gone
+                self.assertEqual(self.script(
+                    hook, "-vmuuid", "b %s/%s" % (lab.sr, disk)).returncode, 2)
+                os.unlink(lab.dir + "/outage")
                 self.refused("no controller reachable", lab.vol, "snapshot", disk)
                 self.refused("no controller reachable", lab.plug, "a", new)
                 lab.unplug("a", new)
@@ -1639,6 +1652,10 @@ class Uses(Case):
             if flag == "/no-login":
                 lab.call("b", "SR.attach", configuration=lab.conf)
                 self.assertEqual(lab.contents(disk, 2, "b"), [0, 1])
+                for _ in range(3):  # nor does the master wait for each deleted disk
+                    lab.vol("destroy", spare.pop())
+                lab.call("a", "SR.detach", sr=lab.sr)
+                lab.call("a", "SR.attach", configuration=lab.conf)
             os.unlink(lab.dir + flag)
             lab.call("b", "SR.attach", configuration=lab.conf)
             lab.plug("a", disk)
@@ -1646,6 +1663,106 @@ class Uses(Case):
         for d in (disk, new):
             lab.vol("destroy", d)
         self.assertEqual(len(lab.array_state()), 1)
+
+    def test_only_one_host_writes_to_a_disk(self):
+        lab = self.lab
+        disk = lab.create()
+        lab.plug("a", disk).write(1, 1)
+        self.assertEqual(self.used()[disk]["host"], "a")
+        self.refused("is in use on host a", lab.plug, "b", disk)
+        # XAPI also calls this for a toolstack restart, while the host's VMs run.
+        self.script("host-post-declare-dead/50-msavol", "-hostuuid", "a", "-reason",
+                    "clean-shutdown")
+        self.assertEqual(self.used()[disk]["host"], "a")
+        self.assertEqual(lab.guest("a", disk).read(1), 1)
+        lab.call("a", "Datapath.deactivate", domain="1", uri="msa://%s/%s" % (lab.sr, disk))
+        lab.call("b", "Datapath.activate", domain="1", uri="msa://%s/%s" % (lab.sr, disk))
+        time.sleep(3)  # the source's late word must not end the target's use
+        self.assertEqual(self.used()[disk]["host"], "b")
+        lab.unplug("a", disk)
+        # The host with the VM stops answering.
+        lab.hosts["b"]["down"] = True
+        lab.save_hosts()
+        self.refused("xe host-declare-dead uuid=b", lab.plug, "a", disk)
+        p = self.script("host-post-declare-dead/50-msavol", "-hostuuid", "b", "-reason",
+                        "fenced")
+        self.assertEqual((p.returncode, p.stdout), (0, ""))
+        lab.call("a", "Datapath.activate", domain="1", uri="msa://%s/%s" % (lab.sr, disk))
+        self.assertEqual(self.used()[disk]["host"], "a")
+        del lab.hosts["b"]["down"]
+        lab.save_hosts()
+        lab.unplug("b", disk)
+        time.sleep(3)
+        self.assertEqual(self.used()[disk]["host"], "a")
+        # A reboot of the VM while XAPI is away
+        open(lab.dir + "/no-xapi", "w").close()
+        lab.unplug("a", disk)
+        lab.plug("a", disk)
+        use = lab.disk_state("a", disk)["use"]
+        os.unlink(lab.dir + "/no-xapi")
+        for _ in range(100):  # it gets on record later
+            if self.used().get(disk) == {"host": "a", "id": use}:
+                break
+            time.sleep(0.1)
+        self.assertEqual(self.used()[disk], {"host": "a", "id": use})
+        # The master's toolstack is restarting while a VM is migrated.
+        lab.call("b", "Datapath.attach", domain="1", uri=self.uri(disk))
+        open(lab.dir + "/no-xapi", "w").close()
+        lab.call("a", "Datapath.deactivate", domain="1", uri=self.uri(disk))
+        threading.Timer(4, os.unlink, [lab.dir + "/no-xapi"]).start()
+        lab.call("b", "Datapath.activate", domain="1", uri=self.uri(disk))
+        self.assertEqual(self.used()[disk]["host"], "b")
+        lab.unplug("a", disk)
+        lab.unplug("b", disk)
+        self.assertEqual(lab.contents(disk, 2, "b"), [0, 1])
+        for _ in range(100):
+            if disk not in self.used():
+                break
+            time.sleep(0.1)
+        self.assertNotIn(disk, self.used())
+        lab.vol("destroy", disk)
+
+    def test_two_hosts_open_a_disk_at_once(self):
+        lab = self.lab
+        disk = lab.create()
+        lab.vol("enable_cbt", disk)
+        lab.call("a", "Datapath.attach", domain="1", uri=self.uri(disk))
+        with ThreadPoolExecutor(2) as executor:
+            first = executor.submit(lab.call, "a", "Datapath.activate", crash="slow-claim",
+                                    domain="1", uri=self.uri(disk))
+            while not os.path.exists(lab.dir + "/slow"):  # on record, but not open yet
+                time.sleep(0.05)
+            second = executor.submit(lab.plug, "b", disk)
+            time.sleep(3)
+            self.assertFalse(second.done())
+            os.unlink(lab.dir + "/slow")
+            first.result()
+            self.refused("is in use on host a", second.result)
+        for h in "ab":
+            lab.unplug(h, disk)
+        lab.vol("destroy", disk)
+
+    def test_many_hosts_read_a_disk(self):
+        lab = self.lab
+        disk = lab.create()
+        lab.plug("a", disk).write(1, 1)
+        lab.unplug("a", disk)
+        for h in "ab":  # XAPI copies a template twice at the same time
+            lab.call(h, "Datapath.attach", domain="0", uri=self.uri(disk))
+            lab.call(h, "Datapath.activate_readonly", domain="0", uri=self.uri(disk))
+            guest = lab.guest(h, disk)
+            self.assertEqual(guest.read(1), 1)
+            self.assertRaises(OSError, guest.write, 1, 2)
+        self.refused("only to be read", lab.plug, "a", disk)
+        lab.unplug("a", disk)
+        for h in "ab":
+            lab.unplug(h, disk, "0")
+        self.assertEqual(self.used().get(disk), None)
+        lab.vol("destroy", disk)
+
+
+class Luns(UsesCase):
+    number = 23
 
     def test_a_disk_mapped_to_one_host_gets_mapped_to_all(self):
         """As by a version before this, or while the array had a problem."""
@@ -1671,51 +1788,11 @@ class Uses(Case):
         self.assertEqual(lab.contents(disk, 2, "b"), [0, 1])
         lab.vol("destroy", disk)
 
-    def test_only_one_host_writes_to_a_disk(self):
-        lab = self.lab
-        disk = lab.create()
-        lab.plug("a", disk).write(1, 1)
-        self.assertEqual(self.used()[disk]["host"], "a")
-        self.refused("is in use on host a", lab.plug, "b", disk)
-        self.assertEqual(lab.guest("a", disk).read(1), 1)
-        lab.call("a", "Datapath.deactivate", domain="1", uri="msa://%s/%s" % (lab.sr, disk))
-        lab.call("b", "Datapath.activate", domain="1", uri="msa://%s/%s" % (lab.sr, disk))
-        time.sleep(3)  # the source's late word must not end the target's use
-        self.assertEqual(self.used()[disk]["host"], "b")
-        lab.unplug("a", disk)
-        # The host with the VM stops answering.
-        lab.hosts["b"]["down"] = True
-        lab.save_hosts()
-        self.refused("xe host-declare-dead uuid=b", lab.plug, "a", disk)
-        p = self.script("host-post-declare-dead/50-msavol", "-hostuuid", "b", "-reason",
-                        "fenced")
-        self.assertEqual((p.returncode, p.stdout), (0, ""))
-        lab.call("a", "Datapath.activate", domain="1", uri="msa://%s/%s" % (lab.sr, disk))
-        self.assertEqual(self.used()[disk]["host"], "a")
-        del lab.hosts["b"]["down"]
-        lab.save_hosts()
-        lab.unplug("b", disk)
-        time.sleep(3)
-        self.assertEqual(self.used()[disk]["host"], "a")
-        # A reboot of the VM while XAPI is away
-        open(lab.dir + "/no-xapi", "w").close()
-        lab.unplug("a", disk)
-        lab.plug("a", disk)
-        lab.unplug("a", disk)
-        os.unlink(lab.dir + "/no-xapi")
-        self.assertEqual(lab.contents(disk, 2, "b"), [0, 1])
-        for _ in range(100):
-            if disk not in self.used():
-                break
-            time.sleep(0.1)
-        self.assertNotIn(disk, self.used())
-        lab.vol("destroy", disk)
-
     def test_unused_disks_give_their_lun_away(self):
         lab = self.lab
         taken = {n for v in lab.array_state().values() for n in v["maps"].values()}
         with open(lab.dir + "/few-luns", "w") as f:
-            json.dump([n for n in range(64, 80) if n not in taken][:4], f)
+            json.dump([n for n in range(64, 80) if n not in taken][:5], f)
         disks = [lab.create() for _ in range(6)]
         for n, disk in enumerate(disks):
             lab.plug("a", disk).write(0, n)
@@ -1724,18 +1801,42 @@ class Uses(Case):
             self.assertEqual(lab.contents(disk, 1), [n])
         for disk in disks[:4]:
             lab.plug("a", disk)
-        self.refused("no free LUN", lab.plug, "a", disks[4])
-        self.assertEqual([lab.guest("a", d).read(0) for d in disks[:4]], [0, 1, 2, 3])
-        lab.unplug("a", disks[4])
+        self.assertEqual(lab.plug("a", disks[4]).read(0), 4)  # mapped to a only
+        self.assertRaises(KeyError, self.lun, disks[4])
+        self.refused("no free LUN", lab.plug, "a", disks[5])
+        self.assertEqual([lab.guest("a", d).read(0) for d in disks[:5]], [0, 1, 2, 3, 4])
+        for disk in disks[4:]:
+            lab.unplug("a", disk)
         lab.unplug("a", disks[2])
         self.assertEqual(lab.plug("a", disks[4]).read(0), 4)
+        # A disk is deleted while the host that has it open does not answer. If that still
+        # writes, it must not be to another disk.
+        lab.unplug("a", disks[0])
+        lab.plug("b", disks[0])
+        lun = self.lun(disks[0])
+        lab.hosts["b"]["down"] = True
+        lab.save_hosts()
+        gone = disks.pop(0)
+        lab.vol("destroy", gone)
+        self.assertEqual([h["luns"] for h in self.uses()["held"].values()], [[lun]])
+        self.assertEqual(lab.plug("a", disks[1]).read(0), 2)  # b cannot reach that
+        self.assertRaises(KeyError, self.lun, disks[1])
+        lab.unplug("a", disks[1])
+        lab.unplug("b", gone)
+        del lab.hosts["b"]["down"]
+        lab.save_hosts()
+        self.assertEqual(lab.plug("a", disks[1]).read(0), 2)
+        self.assertEqual((self.lun(disks[1]), self.uses()["held"]), (lun, {}))
+        lab.unplug("a", disks[1])
         os.unlink(lab.dir + "/few-luns")
-        for disk in disks[:2] + disks[3:5]:
+        for disk in (disks[0], disks[2], disks[3]):
             lab.unplug("a", disk)
         for disk in disks:
             lab.vol("destroy", disk)
 
 
+# As it should be once the bugs are fixed. XAPI's part is not simulated, so this shows that
+# each workaround can be left out, not that it is no longer needed.
 class StandardLifecycle(Lifecycle):
     number = 19
     standard = True

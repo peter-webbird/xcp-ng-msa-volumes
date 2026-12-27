@@ -9,6 +9,7 @@ from xapi.storage.api.v5.volume import Sr_not_attached
 from msavol import host, workarounds
 from msavol.array import ArrayError
 from msavol.disk import Disk
+from msavol.meta import MetaError
 from msavol.store import Store
 from msavol.volumes import SRs, Volumes
 
@@ -31,7 +32,7 @@ def answers(session, args):
         for vdi in vdis:
             Disk(Store(sr), vdi).reachable()
         return json.dumps(None)
-    except (ArrayError, host.HostError) as e:
+    except (OSError, MetaError, ArrayError, host.HostError) as e:
         return json.dumps(str(e))
 
 

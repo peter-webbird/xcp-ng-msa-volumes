@@ -31,5 +31,6 @@ link volume/org.xen.xapi.storage.msa-vol Plugin.Query Plugin.diagnostics \
     Volume.enable_cbt Volume.disable_cbt Volume.data_destroy \
     Volume.list_changed_blocks Volume.compose
 link datapath/msa Plugin.Query Plugin.diagnostics Datapath.attach \
-    Datapath.activate Datapath.deactivate Datapath.detach Datapath.open \
+    Datapath.activate Datapath.activate_readonly Datapath.deactivate \
+    Datapath.detach Datapath.open \
     Datapath.close Datapath.import_activate Data.mirror Data.stat

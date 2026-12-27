@@ -158,8 +158,8 @@ When a VM starts for the first time, the master maps its volumes to all hosts, a
 stay mapped. Its host finds them on the SAN and opens them. When the VM stops, the host
 closes them. So a VM can start on any host while the array's management is down. Reads and
 writes go directly to the array, so running VMs also continue without the pool master.
-The price: about 190 disks can be in use at once in the pool, and every host could reach
-every disk.
+The price: only about 160 disks can be in use at once in the pool if they are to start this
+way, and every host could reach every disk.
 
 ### What the driver checks
 

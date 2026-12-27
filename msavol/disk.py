@@ -22,6 +22,8 @@ log = logging.getLogger("msavol")
 
 RESUME_AFTER = 10  # seconds until a guest resumes if a log switch was killed
 UNMAP_AFTER = 30  # seconds until the array is asked again to unmap a disk
+USE_PATIENCE = 180  # seconds for the master's XAPI to be back, for a VM that is migrated
+USE_AGAIN = 30  # seconds until it is asked again to record who uses a disk
 
 
 class Disk:
@@ -115,15 +117,19 @@ class Disk:
             ["Nbd", {"uri": nbd}],
         ]
 
-    def activate(self, domain):
+    def activate(self, domain, read_only=False):
         with host.lock(self.vdi):
             st, rec = self.state(), self._record()
             if rec["incoming"]:  # xapi goes on even if Volume.compose failed
                 raise host.HostError("this disk was not moved here completely")
+            writes = rec["rw"] and not read_only
+            if writes and st["active"] and st.get("read_only"):
+                raise host.HostError("%s is open here, but only to be read" % self.vdi)
             if not st["active"]:
                 self.move.reopened()
-                st["use"] = self._use(rec)
-                item = rec["log"] if rec["rw"] else None
+                st["read_only"] = not writes
+                st["use"] = self._use() if writes and not rec["sharable"] else None
+                item = rec["log"] if writes else None
                 while item:
                     # Claim the log, then look again: the master does the same
                     # in reverse, so one of the two always notices the other.
@@ -136,7 +142,7 @@ class Disk:
                     item = live
                 try:
                     host.tap_open(st["pid"], st["minor"], st["device"],
-                                  not rec["rw"], self._log_path(item))
+                                  not writes, self._log_path(item))
                 except host.HostError:
                     if item:
                         self._close_log(item, self._hold_log(item))
@@ -147,24 +153,32 @@ class Disk:
                 st["active"].append(domain)
             host.save_json(self.path, st)
 
-    def _use(self, rec):
+    def _use(self):
         """Fails if another host may write to the disk. Returns the id of this use."""
-        if rec["sharable"] or not rec["rw"]:
-            return None
         me, use = cluster.this_host(), str(uuid.uuid4())
-        try:
-            problem = cluster.in_time(60, cluster.on_master, "Volumes", "use", self.store.sr,
-                                      [self.vdi, me, use])
-        except Exception as e:  # XAPI is away, but a running VM may still reboot
+        deadline = time.time() + USE_PATIENCE
+        while True:
             used = self.store.uses.load()["used"].get(self.vdi)
-            if used and used["host"] != me:
-                raise host.HostError("the master cannot say whether host %s still uses "
-                                     "%s: %s" % (used["host"], self.vdi, e))
-            log.warning("%s: this host's use is not on record: %s", self.vdi, e)
-            return None
-        if problem:
-            raise host.HostError(problem)
-        return use
+            other = used and used["host"] != me
+            try:
+                problem = cluster.in_time(60 if other or not used else 10,
+                                          cluster.on_master, "Volumes", "use",
+                                          self.store.sr, [self.vdi, me, use])
+            except Exception as e:  # XAPI is away, but a running VM may still reboot
+                log.warning("%s: this host's use is not on record yet: %s", self.vdi, e)
+                if not other:
+                    self.background("use", self.vdi, me, use)
+                    return use
+                # A VM that is migrated here has stopped on the other host already.
+                problem = "the pool master does not say whether host %s still uses the " \
+                    "disk %s. If that host is off for sure: xe host-declare-dead " \
+                    "uuid=%s (%s)" % (used["host"], self.vdi, used["host"], e)
+                if time.time() < deadline:
+                    time.sleep(5)
+                    continue
+            if problem:
+                raise host.HostError(problem)
+            return use
 
     def _used(self, st):
         """Not worth waiting for: whoever wants the disk next asks this host."""
@@ -175,7 +189,8 @@ class Disk:
     def in_use(self):
         """Not by a copy that XAPI has left open: nobody writes to that any more, and
         activate() knows whether it is complete."""
-        st = host.load_json(self.path)
+        with host.lock(self.vdi):  # it may be about to open the disk
+            st = host.load_json(self.path)
         return any(not d.startswith(("MIR", "CP", "move-")) for d in st and st["active"] or ())
 
     def reachable(self):
@@ -183,8 +198,9 @@ class Disk:
         rec = self._record()
         if not self.store.shared(rec["vol"]):
             self.store.array.pool_space()
-        elif not self.attached():
-            with host.lock(rec["vol"]):
+            return
+        with host.lock(rec["vol"]):
+            if not self.store.opened(rec["vol"]):
                 self.store.connect(rec)
                 self.store.disconnect(rec["vol"], rec["wwn"])
 
@@ -437,8 +453,27 @@ def _unmap(sr, vol, wwn):
         time.sleep(UNMAP_AFTER)
 
 
+def _use(sr, vdi, me, use):
+    """Puts it on record later, as long as it lasts."""
+    path = Disk(Store(sr), vdi).path
+    while True:
+        time.sleep(USE_AGAIN)
+        with host.lock(vdi):  # which it had while this began
+            st = host.load_json(path)
+        if not st or st.get("use") != use:
+            return
+        with contextlib.suppress(Exception):
+            problem = cluster.on_master("Volumes", "use", sr, [vdi, me, use])
+            if problem:
+                log.error("%s may be open on two hosts: %s", vdi, problem)
+            return
+
+
 def _used(sr, vdi, use):
-    cluster.on_master("Volumes", "used", sr, [vdi, use])
+    for _ in range(20):
+        with contextlib.suppress(Exception):
+            return cluster.on_master("Volumes", "used", sr, [vdi, use])
+        time.sleep(USE_AGAIN)
 
 
 def _give_up(sr, vdi):
@@ -452,5 +487,5 @@ def _give_up(sr, vdi):
 if __name__ == "__main__":
     import xapi.storage.log  # noqa: F401  (sends logging to SMlog)
     from msavol import disk
-    {"resume": disk._watchdog, "unmap": disk._unmap, "used": disk._used,
-     "give_up": disk._give_up}[sys.argv[1]](*sys.argv[2:])
+    {"resume": disk._watchdog, "unmap": disk._unmap, "use": disk._use,
+     "used": disk._used, "give_up": disk._give_up}[sys.argv[1]](*sys.argv[2:])

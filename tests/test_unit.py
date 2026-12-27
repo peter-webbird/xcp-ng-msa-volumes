@@ -194,6 +194,19 @@ class Mappings(unittest.TestCase):
             "OtherLun": {"w1": 3, "w2": 3, "w3": 3}, "one": {"w1": 4, "w2": 4},
             "two": {"w3": 5}, "rest": {None: 6}})
 
+    def test_a_new_path_is_mapped_too(self):
+        a = self.array([("meta", "4", "w1", ""), ("one", "5", "w1", ""),
+                        ("one", "5", "h2", "host2.*"), ("two", "6", "h1", "host1.*")])
+        a.known_initiators = lambda ids: ["w1", "w2"]
+        made = []
+        a.map = lambda *args: made.append(args)
+        store = mock.Mock(sr="x", conf={})
+        store.uses.load.return_value = {"luns": {"one": 5, "two": 6, "deleted": 7}}
+        with mock.patch.multiple(host, initiators=lambda: [], find=lambda *a: None), \
+                mock.patch.object(array, "Array", lambda *args: a):
+            volumes.SRs._add_paths(store, "meta", "wwn")
+        self.assertEqual(made, [("meta", 4, ["w2"]), ("one", 5, ["w2"])])
+
     def test_lun_choice_avoids_the_groups_luns(self):
         a = self.array([("OtherLun", str(n), "g1", "G.*.*") for n in host.LUNS
                         if n != 99])

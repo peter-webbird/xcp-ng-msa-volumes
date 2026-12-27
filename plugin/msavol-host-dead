@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """XAPI runs this on the pool master when a host is dead for sure: after high availability
-has fenced it, and for xe host-declare-dead. Its disks may then be used elsewhere."""
+has fenced it, and for xe host-declare-dead. Its disks may then be used elsewhere. But it
+also does so for each toolstack restart of a host, as "clean-shutdown"."""
 import glob
 import os
 import sys
@@ -9,11 +10,13 @@ import xapi.storage.log  # noqa: F401  (sends logging to SMlog)
 from msavol import host
 from msavol.volumes import Volumes
 
+if sys.argv[sys.argv.index("-reason") + 1] not in ("fenced", "user", "dbdestroy"):
+    sys.exit(0)
 failed = 0
 uuid = sys.argv[sys.argv.index("-hostuuid") + 1]
 for path in glob.glob(host.sr_dir("*") + "/sr.json"):
     try:
-        Volumes().host_died("host-dead", os.path.basename(os.path.dirname(path)), uuid)
+        Volumes().host_unused("host-dead", os.path.basename(os.path.dirname(path)), uuid)
     except Exception as e:
         print("msavol: %s: %s" % (path, e))
         failed = 1  # XAPI logs that and goes on

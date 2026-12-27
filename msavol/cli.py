@@ -31,7 +31,7 @@ class Plugin(plugin.Plugin_skeleton):
             "required_api_version": "5.0",
             "features": ["VDI_CREATE", "VDI_DESTROY", "VDI_RESIZE", "VDI_SNAPSHOT",
                          "VDI_CLONE", "VDI_CONFIG_CBT", "VDI_MIRROR", "VDI_MIRROR_IN",
-                         "VDI_COMPOSE", "VDI_ATTACH_OFFLINE"
+                         "VDI_COMPOSE", "VDI_ATTACH_OFFLINE", "VDI_ACTIVATE_READONLY"
                          ] if is_volume else ["VDI_MIRROR_IN"],
             "configuration": {
                 "address": "management address of each controller, comma-separated",
@@ -58,6 +58,9 @@ class Datapath(datapath.Datapath_skeleton):
 
     def activate(self, dbg, uri, domain):
         _disk(uri).activate(domain)
+
+    def activate_readonly(self, dbg, uri, domain):
+        _disk(uri).activate(domain, True)
 
     def deactivate(self, dbg, uri, domain):
         _disk(uri).deactivate(domain)
