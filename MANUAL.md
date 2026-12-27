@@ -282,7 +282,8 @@ it. With the setting, it worked in the lab.
   on the `...-meta` volume.
 - The hosts never start a software RAID that they find on a VM's disk: that is what
   `/usr/lib/udev/rules.d/61-msavol.rules` is for. If one runs anyway, the SR does not connect
-  to that host, and the error says which. Stop it with `mdadm --stop /dev/<name>`, and check
+  to that host. After a reboot, Xen Orchestra only shows it as disconnected: connect it by
+  hand to see the error, which names the RAID. Stop it with `mdadm --stop /dev/<name>`, and check
   the VM's RAID, as the host may have written to it. XCP-ng itself does not start a VM's LVM.
   Do not run `vgchange -ay` without a name on a host.
 - Array volumes are deleted only because the driver's records say so, never because
