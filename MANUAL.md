@@ -54,7 +54,8 @@ Things to know before choosing it:
   uses to read snapshots. Such a disk needs the array's management at each start.
 - **After a host has died without high availability,** its VMs only start elsewhere once
   XCP-ng knows that it is dead: `xe host-declare-dead uuid=<host>`. `xe vm-reset-powerstate`
-  is not enough. Be sure that the host is off, or two hosts may write to one disk.
+  is not enough. Until then, a start waits for over 3 minutes and is then refused.
+  Be sure that the host is off, or two hosts may write to one disk.
 - VMs that ran before an update from a version without this get both, the mapping to all
   hosts and the check for a second host, when they are started again or migrated. Update all
   hosts before that.
