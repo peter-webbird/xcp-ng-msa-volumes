@@ -174,7 +174,8 @@ def _moving_tasks(vdi):
 # -- copies-stay-open --------------------------------------------------------------
 # When a live move to here fails, XAPI closes the new disks. But it tries that only once,
 # which fails if a toolstack is just being restarted. They then stay open, and block the
-# next move of the same VM, as XAPI uses the same names again.
+# next move of the same VM, as XAPI uses the same names again. Nor does it close the disks
+# of a VM that could not start at the end of a move, before it deletes them.
 # Gone with: nothing known. XAPI would have to clean up when it starts.
 # Goes with it: "give_up" in disk.py and plugin/msavol, Move.over() and
 # host.has_device().
@@ -204,7 +205,7 @@ def close_before_delete(store, vdi, rec):
     if "copies-stay-open" in STANDARD:
         return
     if rec["rw"]:
-        cluster.ask_hosts("give_up", store.sr, vdi)
+        cluster.ask_hosts("give_up", store.sr, vdi, True)
 
 
 def close_incomplete_base(base, domain):
@@ -214,9 +215,10 @@ def close_incomplete_base(base, domain):
     _close(base, host.load_json(base.path))
 
 
-def give_up(d):
+def give_up(d, deleted=False):
     """Closes a disk whose move to here has failed, and its base. Returns whether it did:
-    not if something else has the disk open."""
+    not if something else has the disk open, unless the disk is deleted. Then its device
+    would only hang, and with it all that looks at every device, such as lvs."""
     st = host.load_json(d.path)
     if not st:
         rec = d.meta.load()["vdis"].get(d.vdi)
@@ -224,7 +226,8 @@ def give_up(d):
             log.warning("%s: an attach was interrupted", d.vdi)
             d.store.disconnect_unused(rec["vol"], rec["wwn"])
         return False
-    if not all(name.startswith(("MIR", "CP", "move-")) for name in st["domains"]):
+    if not deleted and not all(
+            name.startswith(("MIR", "CP", "move-")) for name in st["domains"]):
         return False
     bases, state = [], d.move.load()
     if state and not state["base"]:  # xapi may have opened it, but not connected yet

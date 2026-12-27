@@ -1206,6 +1206,12 @@ class ForgottenMovesIn(MoveIn):
         vm.sock.sendall(self.bye)
         vm.sock.close()
         time.sleep(0.5)
+        # Xapi forgets Volume.compose, starts the VM, and does not clean up after that.
+        self.refused("not moved here completely", lab.plug, "b", leaf)
+        other = lab.create()  # another disk of the VM
+        lab.plug("b", other)
+        lab.vol("destroy", other)
+        self.closed(other)
         lab.vol("destroy", base)  # first, while the process that receives has it open
         self.assertFalse(os.path.exists("/proc/%d" % pids[-1]))
         lab.vol("destroy", leaf)

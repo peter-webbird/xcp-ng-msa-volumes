@@ -198,6 +198,11 @@ block tracking, so switch that off first.
   writes, so switch the VM off and on before a move to those.
 - Such a move also leaves disks on this SR: copies and their snapshots, attached to no VM. Nothing deletes them by itself. Delete them once the VM
   runs well; its own disks are still on the old SR.
+- If a toolstack restart breaks off a move, do not repeat it within the next minutes. XAPI
+  may still be cleaning up, and then forgets to finish the second move. With this SR the
+  move then fails at the end (`Failed during Synchronisation point 4`), and the VM hangs. Its
+  disks on the old SR are complete. In the lab, a toolstack restart on the VM's host switched
+  the VM off, and it started from there; one on the other host removed the paused copy.
 - Rarely, XAPI gives two disks of a VM the same short name. The move is then refused with
   `several disks are being received`; move the disks one at a time.
 - In the lab, moves from XOSTOR to this SR paused the VM's writes for 5 to 9 seconds.
