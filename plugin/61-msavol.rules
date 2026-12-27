@@ -1,8 +1,9 @@
 # The disks of VMs belong to the VMs. Without this, udev starts a software RAID that it finds
 # on one, and writes to it, while the VM may be running on another host. SYSTEMD_READY=0 is
-# what 64-md-raid-assembly.rules and the rules for LVM look for. 600c0ff is the HPE MSA.
+# what 64-md-raid-assembly.rules looks for. LVM needs nothing: XCP-ng does not start any by
+# itself. 600c0ff is the HPE MSA.
 SUBSYSTEM!="block", GOTO="msavol_end"
-ENV{ID_FS_TYPE}!="*_raid_member|LVM2_member", GOTO="msavol_end"
+ENV{ID_FS_TYPE}!="*_raid_member", GOTO="msavol_end"
 ENV{ID_SERIAL}=="3600c0ff*", ENV{SYSTEMD_READY}="0"
 ENV{DM_UUID}=="*mpath-3600c0ff*", ENV{SYSTEMD_READY}="0"
 LABEL="msavol_end"

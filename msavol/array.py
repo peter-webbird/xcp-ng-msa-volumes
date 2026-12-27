@@ -124,7 +124,7 @@ class Array:
         digest = hashlib.sha256(
             ("%s_%s" % (self.user, self.password)).encode()).hexdigest()
         deadline = time.time() + 180
-        busy, patience, last = True, 20, None
+        busy, patience, last = True, min(20, self.patience), None
         # Every call from xapi is a new process, which would wait for a dead controller
         # again. So the next one starts with the one that worked instead.
         with contextlib.suppress(OSError, ValueError), open(self.hint) as f:
@@ -165,7 +165,7 @@ class Array:
                 return
             if busy:
                 time.sleep(3)
-            elif slow and patience < 180:  # maybe all are just very slow
+            elif slow and patience == 20 < self.patience:  # maybe all are just very slow
                 busy, patience = True, 180
         raise ArrayAway("no controller reachable: " + "; ".join(errors))
 

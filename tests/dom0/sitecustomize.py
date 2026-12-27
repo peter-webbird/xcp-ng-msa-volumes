@@ -45,7 +45,7 @@ if "MSAVOL_HOST" in os.environ:
         setattr(owner, name, call)
     for owner, name in ((meta.Meta, "_read"), (meta.Meta, "_write"), (host, "dm_flush")):
         away(owner, name, OSError(5, "Input/output error"))
-    away(array.Array, "_login", array.ArrayError("no controller reachable"))
+    away(array.Array, "_login", array.ArrayAway("no controller reachable"))
     connect = array.Array._open
 
     def _open(self, address):
@@ -56,7 +56,7 @@ if "MSAVOL_HOST" in os.environ:
             time.sleep(0.1)
         connect(self, address)
     array.Array._open = _open
-    away(array.Array, "_login", array.ArrayError("no controller reachable"), "/no-login")
+    away(array.Array, "_login", array.ArrayAway("no controller reachable"), "/no-login")
     visible = array.Array.visible
 
     def lost(self, mine):

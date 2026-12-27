@@ -74,6 +74,7 @@ class Replies(unittest.TestCase):
             if path.startswith("login/"):
                 tried.append(address)
             elif address in hung:
+                waited.append(args[-1])
                 raise OSError("timed out")
             return {"status": [{"return-code": 1, "response-type-numeric": 0,
                                 "response": "key of " + address}]}
@@ -82,15 +83,18 @@ class Replies(unittest.TestCase):
             for hung, asked in (("", "x"), ("x", "xy"), ("x", "y"), ("", "y"), ("y", "yx"),
                                 ("", "x")):  # the one that worked is remembered
                 a = array.Array(str(uuid.uuid4()), conf)
-                a._get, tried = get, []
+                a._get, tried, waited = get, [], []
                 a._login()
                 self.assertEqual("".join(tried), asked)
                 self.assertEqual((a.session, a.address), ("key of " + asked[-1], asked[-1]))
             with open(a.hint, "wb") as f:
                 f.write(b"\xff")  # damaged
             hung = "xy"
-            with self.assertRaisesRegex(array.ArrayError, "commands do not"):
-                a._login()
+            for a.patience, waits in ((60, {20, 180}), (5, {5})):
+                waited = []
+                with self.assertRaisesRegex(array.ArrayAway, "commands do not"):
+                    a._login()
+                self.assertEqual(set(waited), waits)
 
 
 class Copies(unittest.TestCase):

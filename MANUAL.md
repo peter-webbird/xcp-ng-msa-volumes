@@ -41,7 +41,7 @@ Things to know before choosing it:
   after a clone was grown, on a new or reinstalled host (where it also takes 30 seconds
   longer for each disk), and if its disk gave its LUN away (see below). A VM whose disks are
   reset at each start always needs it. Moving disks away from this SR works without it.
-  `xe pbd-plug` on the master reports an error then, but does connect the SR.
+  The SR's free space is not up to date then.
 - Before a live migration, the driver checks that the target host can open the disks, and
   stops it otherwise; the VM runs on. If a VM is lost in a migration all the same, it can
   neither be started nor shut down: run `xl destroy <domid>` and `xe-toolstack-restart` on
@@ -279,9 +279,9 @@ it. With the setting, it worked in the lab.
   while the first has the disk open or does not answer. A VM that reboots while XAPI or the
   master is away still starts again on its own host. The records are in `uses.py`'s document
   on the `...-meta` volume.
-- The hosts never start a software RAID or LVM that they find on a VM's disk: that is what
-  `/usr/lib/udev/rules.d/61-msavol.rules` is for. Do not run `vgchange -ay` without a name
-  on a host.
+- The hosts never start a software RAID that they find on a VM's disk: that is what
+  `/usr/lib/udev/rules.d/61-msavol.rules` is for. XCP-ng itself does not start a VM's LVM.
+  Do not run `vgchange -ay` without a name on a host.
 - Array volumes are deleted only because the driver's records say so, never because
   a record is missing. Records are written before and after each change, in two
   alternating copies on a small volume named `...-meta`.

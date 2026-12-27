@@ -463,7 +463,7 @@ class SRs(api.SR_skeleton):
         array.pool_space()  # which fails if there is no such pool
         for array.prefix in array.sr_prefixes():
             try:
-                found.append(self._stat(array, self._read_info(array)))
+                found.append(self._stat(self._read_info(array), *self._space(array)))
             except (MetaError, msa.ArrayError, host.HostError, OSError) as e:
                 log.warning("cannot read %smeta: %s", array.prefix, e)
                 found.append(None)
@@ -530,7 +530,8 @@ class SRs(api.SR_skeleton):
             path = host.sr_dir(sr) + "/sr.json"
             again = os.path.exists(path)
             host.save_json(path, dict(conf, meta_device=device, meta_wwn=wwn))
-            host.save_json(self._kept(sr), {"wwn": wwn, "lun": host.lun_of(wwn)})
+            host.save_json(self._kept(sr), dict(host.load_json(self._kept(sr)) or {},
+                                                wwn=wwn, lun=host.lun_of(wwn)))
             store = Store(sr)
             doc = store.meta.load()
             if not again:  # later, a disk that is mapped but not open is about to be opened
@@ -632,13 +633,27 @@ class SRs(api.SR_skeleton):
                 os.unlink(self._kept(sr))
 
     def stat(self, dbg, sr):
+        """XAPI needs an answer to connect an SR, so without the array it gets the last
+        one. A host keeps that for after a reboot."""
         store = Store(sr)
-        return self._stat(store.array, store.meta.load()["sr"])
+        info, kept = store.meta.load()["sr"], host.load_json(self._kept(sr)) or {}
+        if "space" in kept:
+            store.array.patience = 5
+        try:
+            space = self._space(store.array)
+        except msa.ArrayAway as e:
+            log.warning("the sizes of %s are not up to date: %s", sr, e)
+            return self._stat(info, *kept.get("space", (0, 0)))
+        if space != kept.get("space"):
+            host.save_json(self._kept(sr), dict(kept, space=space))
+        return self._stat(info, *space)
 
     @staticmethod
-    def _stat(array, info):
-        free = array.pool_space()
-        used = sum(v.allocated for v in array.volumes().values())
+    def _space(array):
+        return [array.pool_space(), sum(v.allocated for v in array.volumes().values())]
+
+    @staticmethod
+    def _stat(info, free, used):
         # The pool is shared, so "total" is what this SR has plus what is left.
         return {"sr": info["uuid"], "uuid": info["uuid"], "name": info["name"],
                 "description": info["description"], "free_space": free,

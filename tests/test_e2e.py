@@ -1638,6 +1638,7 @@ class Uses(UsesCase):
         lab = self.lab
         disk, new, *spare = [lab.create() for _ in range(5)]
         lab.plug("a", disk).write(1, 1)
+        known = lab.call("b", "SR.stat", sr=lab.sr)  # XAPI asks this whenever it attaches
         for flag in ("/no-login", "/no-answer"):  # refused, or packets are dropped
             open(lab.dir + flag, "w").close()
             for h in "aab":  # reboot, then a start on another host
@@ -1662,6 +1663,7 @@ class Uses(UsesCase):
             lab.call("b", "SR.detach", sr=lab.sr)
             if flag == "/no-login":
                 lab.call("b", "SR.attach", configuration=lab.conf)
+                self.assertEqual(lab.call("b", "SR.stat", sr=lab.sr), known)
                 self.assertEqual(lab.contents(disk, 2, "b"), [0, 1])
                 for _ in range(3):  # nor does the master wait for each deleted disk
                     lab.vol("destroy", spare.pop())
