@@ -530,8 +530,7 @@ class SRs(api.SR_skeleton):
             path = host.sr_dir(sr) + "/sr.json"
             again = os.path.exists(path)
             host.save_json(path, dict(conf, meta_device=device, meta_wwn=wwn))
-            host.save_json(self._kept(sr), dict(host.load_json(self._kept(sr)) or {},
-                                                wwn=wwn, lun=host.lun_of(wwn)))
+            host.save_json(self._kept(sr), {"wwn": wwn, "lun": host.lun_of(wwn)})
             store = Store(sr)
             doc = store.meta.load()
             if not again:  # later, a disk that is mapped but not open is about to be opened
@@ -542,9 +541,9 @@ class SRs(api.SR_skeleton):
         return sr
 
     @staticmethod
-    def _kept(sr):
+    def _kept(name):
         """Where a host finds the SR after a reboot while the array's management is away."""
-        return "%s/%s.json" % (host.KEPT, sr)
+        return "%s/%s.json" % (host.KEPT, name)
 
     def _connect_meta(self, array, sr, vol):
         kept = host.load_json(self._kept(sr))
@@ -629,23 +628,29 @@ class SRs(api.SR_skeleton):
             host.disconnect(store.array, vol, wwn)
             store.array.delete(vol, wwn, False)
             os.unlink(host.sr_dir(sr) + "/sr.json")
-            with contextlib.suppress(FileNotFoundError):
-                os.unlink(self._kept(sr))
+            for name in (sr, sr + "-space"):
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(self._kept(name))
 
     def stat(self, dbg, sr):
         """XAPI needs an answer to connect an SR, so without the array it gets the last
         one. A host keeps that for after a reboot."""
-        store = Store(sr)
-        info, kept = store.meta.load()["sr"], host.load_json(self._kept(sr)) or {}
-        if "space" in kept:
-            store.array.patience = 5
+        store, path = Store(sr), self._kept(sr + "-space")
+        info, kept = store.meta.load()["sr"], None
+        with contextlib.suppress(ValueError):  # damaged
+            kept = host.load_json(path)
+        if kept:
+            store.array.patience = 20
         try:
             space = self._space(store.array)
-        except msa.ArrayAway as e:
+        except msa.ArrayError as e:
+            if not kept and not isinstance(e, msa.ArrayAway):
+                raise
             log.warning("the sizes of %s are not up to date: %s", sr, e)
-            return self._stat(info, *kept.get("space", (0, 0)))
-        if space != kept.get("space"):
-            host.save_json(self._kept(sr), dict(kept, space=space))
+            return self._stat(info, *kept or (0, 0))
+        if space != kept:
+            with host.lock("space-" + sr):
+                host.save_json(path, space)
         return self._stat(info, *space)
 
     @staticmethod

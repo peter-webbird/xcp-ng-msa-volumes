@@ -90,7 +90,7 @@ class Replies(unittest.TestCase):
             with open(a.hint, "wb") as f:
                 f.write(b"\xff")  # damaged
             hung = "xy"
-            for a.patience, waits in ((60, {20, 180}), (5, {5})):
+            for a.patience, waits in ((array.PATIENT, {20, 180}), (5, {5})):
                 waited = []
                 with self.assertRaisesRegex(array.ArrayAway, "commands do not"):
                     a._login()

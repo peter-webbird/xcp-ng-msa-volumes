@@ -31,6 +31,9 @@ COPY_POLL = 5  # seconds between looks at a running copy
 Volume = namedtuple("Volume", "name wwn size allocated serial")
 
 
+PATIENT = 60  # seconds for a connection. With less, everything else takes less too.
+
+
 class ArrayError(Exception):
     pass
 
@@ -75,7 +78,7 @@ class Array:
         self.address = None
         self.session = None
         self.conn = None
-        self.patience = 60  # seconds for a connection
+        self.patience = PATIENT
         self.used = 0
 
     # -- transport ---------------------------------------------------------
@@ -123,7 +126,7 @@ class Array:
     def _login(self):
         digest = hashlib.sha256(
             ("%s_%s" % (self.user, self.password)).encode()).hexdigest()
-        deadline = time.time() + 180
+        deadline = time.time() + (180 if self.patience == PATIENT else self.patience)
         busy, patience, last = True, min(20, self.patience), None
         # Every call from xapi is a new process, which would wait for a dead controller
         # again. So the next one starts with the one that worked instead.
@@ -134,7 +137,8 @@ class Array:
             busy, slow, errors = False, False, []
             for address in addresses:
                 try:
-                    reply = self._get(address, "login/" + digest, {"datatype": "json"})
+                    reply = self._get(address, "login/" + digest, {"datatype": "json"},
+                                      self.patience)
                 except (OSError, ValueError, http.client.HTTPException) as e:
                     errors.append("%s: %s" % (address, e))
                     continue
@@ -165,7 +169,7 @@ class Array:
                 return
             if busy:
                 time.sleep(3)
-            elif slow and patience == 20 < self.patience:  # maybe all are just very slow
+            elif slow and patience == 20 and self.patience == PATIENT:  # maybe just slow
                 busy, patience = True, 180
         raise ArrayAway("no controller reachable: " + "; ".join(errors))
 
@@ -188,12 +192,13 @@ class Array:
             elif code != 0:
                 raise ArrayError(text)
 
-    def call(self, *words, timeout=180):
+    def call(self, *words, timeout=None):
         """Patient, because a busy array can be very slow. After a timeout or lost
         reply the array may still have done it, so only an array that says it is
         not ready is asked again."""
         if self.session is None:
             self._login()
+        timeout = timeout or (180 if self.patience == PATIENT else 20)
         path = "/".join(quote(str(w), safe=",:*") for w in words)
         deadline = time.time() + timeout
         while True:

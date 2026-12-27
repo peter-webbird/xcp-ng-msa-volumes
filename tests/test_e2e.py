@@ -332,7 +332,7 @@ class SharedDisks(Case):
         uri, guest = attach()  # when HA is enabled
         kept = "%s/b/etc" % lab.dir
         self.assertEqual([os.stat(kept + "/" + f).st_mode & 0o777
-                          for f in os.listdir(kept)], [0o600] * 2)
+                          for f in os.listdir(kept)], [0o600] * len(os.listdir(kept)))
         guest.write(5, 5)
         lab.plug("b", other)
         for orderly in (True, False):
@@ -1638,7 +1638,12 @@ class Uses(UsesCase):
         lab = self.lab
         disk, new, *spare = [lab.create() for _ in range(5)]
         lab.plug("a", disk).write(1, 1)
+        kept = "%s/b/etc/%s.json" % (lab.dir, lab.sr)  # there is none after an update
+        os.unlink(kept)
         known = lab.call("b", "SR.stat", sr=lab.sr)  # XAPI asks this whenever it attaches
+        lab.call("b", "SR.detach", sr=lab.sr)
+        lab.call("b", "SR.attach", configuration=lab.conf)
+        self.assertTrue(os.path.exists(kept))
         for flag in ("/no-login", "/no-answer"):  # refused, or packets are dropped
             open(lab.dir + flag, "w").close()
             for h in "aab":  # reboot, then a start on another host
