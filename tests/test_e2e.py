@@ -1614,6 +1614,17 @@ class UsesCase(Case):
     def uri(self, disk):
         return "msa://%s/%s" % (self.lab.sr, disk)
 
+    def few_luns(self, count):
+        taken = {n for v in self.lab.array_state().values() for n in v["maps"].values()}
+        with open(self.lab.dir + "/few-luns", "w") as f:  # the last one is not for all hosts
+            json.dump([n for n in range(64, 80) if n not in taken][:count], f)
+
+    def down(self, *hosts):
+        """These hosts do not answer the others."""
+        for h in self.lab.hosts:
+            self.lab.hosts[h]["down"] = h in hosts
+        self.lab.save_hosts()
+
     def script(self, name, *args):
         return subprocess.run([self.lab.dir + "/root/etc/xapi.d/" + name] + list(args),
                               env=self.lab.env("a"), stdout=subprocess.PIPE,
@@ -1790,9 +1801,7 @@ class Luns(UsesCase):
 
     def test_unused_disks_give_their_lun_away(self):
         lab = self.lab
-        taken = {n for v in lab.array_state().values() for n in v["maps"].values()}
-        with open(lab.dir + "/few-luns", "w") as f:
-            json.dump([n for n in range(64, 80) if n not in taken][:5], f)
+        self.few_luns(5)
         disks = [lab.create() for _ in range(6)]
         for n, disk in enumerate(disks):
             lab.plug("a", disk).write(0, n)
@@ -1809,30 +1818,61 @@ class Luns(UsesCase):
             lab.unplug("a", disk)
         lab.unplug("a", disks[2])
         self.assertEqual(lab.plug("a", disks[4]).read(0), 4)
-        # A disk is deleted while the host that has it open does not answer. If that still
-        # writes, it must not be to another disk.
-        lab.unplug("a", disks[0])
-        lab.plug("b", disks[0])
-        lun = self.lun(disks[0])
-        lab.hosts["b"]["down"] = True
-        lab.save_hosts()
-        gone = disks.pop(0)
-        lab.vol("destroy", gone)
-        self.assertEqual([h["lun"] for h in self.uses()["held"].values()], [lun])
-        self.assertEqual(lab.plug("a", disks[1]).read(0), 2)  # b cannot reach that
-        self.assertRaises(KeyError, self.lun, disks[1])
-        lab.unplug("a", disks[1])
-        lab.unplug("b", gone)
-        del lab.hosts["b"]["down"]
-        lab.save_hosts()
-        self.assertEqual(lab.plug("a", disks[1]).read(0), 2)
-        self.assertEqual((self.lun(disks[1]), self.uses()["held"]), (lun, {}))
-        lab.unplug("a", disks[1])
         os.unlink(lab.dir + "/few-luns")
-        for disk in (disks[0], disks[2], disks[3]):
+        for disk in (disks[0], disks[1], disks[3], disks[4]):
             lab.unplug("a", disk)
         for disk in disks:
             lab.vol("destroy", disk)
+
+
+class HeldLuns(UsesCase):
+    """A disk is deleted while the host that has it open does not answer. If that host still
+    writes, it must not be to another disk."""
+    number = 24
+
+    def held(self):
+        return [old["luns"] for old in self.uses()["held"].values()]
+
+    def test_lun_of_a_disk_that_may_still_be_open(self):
+        lab = self.lab
+        self.few_luns(3)
+        old, first, second = [lab.create() for _ in range(3)]
+        lab.plug("b", old)
+        lun = self.lun(old)
+        self.down("b")
+        lab.vol("destroy", old)
+        self.assertIn([lun], self.held())
+        lab.plug("a", first)
+        self.assertNotEqual(self.lun(first), lun)
+        lab.plug("a", second)  # mapped to a only, so b cannot reach it
+        self.assertRaises(KeyError, self.lun, second)
+        lab.unplug("a", second)
+        lab.unplug("b", old)
+        self.down()
+        lab.plug("a", second)
+        self.assertEqual(self.lun(second), lun)
+        self.assertNotIn([lun], self.held())
+        for disk in (first, second):
+            lab.unplug("a", disk)
+            lab.vol("destroy", disk)
+        os.unlink(lab.dir + "/few-luns")
+
+    def test_disks_that_are_mapped_to_one_host(self):
+        """The other one, at the same LUN on another host, could be shared later."""
+        lab = self.lab
+        old, new = lab.create(), lab.create()
+        vols = [lab.document()["vdis"][d]["vol"] for d in (old, new)]
+        for vol, h in zip(vols, "ba"):
+            lab.api("map/volume/access/rw/lun/200/initiator/%s/%s" % (
+                ",".join(lab.hosts[h]["initiators"]), vol))
+        self.down("b")
+        lab.vol("destroy", old)
+        self.assertIn([200], self.held())
+        lab.plug("a", new)
+        self.assertEqual(set(lab.array_state()[vols[1]]["maps"]), {"a.*"})
+        self.down()
+        lab.unplug("a", new)
+        lab.vol("destroy", new)
 
 
 # As it should be once the bugs are fixed. XAPI's part is not simulated, so this shows that

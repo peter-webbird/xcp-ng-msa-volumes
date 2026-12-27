@@ -86,17 +86,15 @@ class Volumes(api.Volume_skeleton):
         rec = doc["vdis"].get(key)
         if rec is None:  # xapi can ask twice for a reset-on-boot disk
             return
-        rec.update(deleted=True, segs=[], cbt=False)
+        # "unsure" as long as a host may have it open, see Store._hold_luns()
+        rec.update(deleted=True, segs=[], cbt=False, unsure=rec["rw"])
         if rec["log"]:
             store.switch_log(doc, key, None)
         store._forget_snapshot(doc, key)
         store.meta.commit(doc)
-        if not workarounds.close_before_delete(store, key, rec):
+        rec["unsure"] = not workarounds.close_before_delete(store, key, rec)
+        if rec["unsure"]:
             log.warning("%s is deleted, but a host may still have it open", key)
-            with store.uses.editing() as uses:
-                if rec["vol"] in uses["luns"]:
-                    uses["held"][rec["vol"]] = {"wwn": rec["wwn"],
-                                                "lun": uses["luns"][rec["vol"]]}
         store.collect(doc)
 
     @changes
@@ -246,13 +244,14 @@ class Volumes(api.Volume_skeleton):
             hosts = set(luns[msa.meta_name(store.sr)]) - {None}
             taken = {lun for name, m in luns.items() if name != vol
                      for i, lun in m.items() if i in hosts or i is None}
+            held = store.held_luns()
             now = {i: lun for i, lun in luns.get(vol, {}).items() if i in hosts}
-            if len(set(now.values())) > 1 or taken & set(now.values()):
+            if len(set(now.values())) > 1 or (taken | held) & set(now.values()):
                 log.warning("%s cannot have one LUN on all hosts: %s", vol, now)
                 with store.uses.editing() as uses:
                     uses["luns"].pop(vol, None)
                 return None
-            lun = next(iter(now.values())) if now else self._free_lun(store, taken)
+            lun = next(iter(now.values())) if now else self._free_lun(store, taken, held)
             if hosts - set(now):
                 store.array.map(vol, lun, sorted(hosts - set(now)))
             with store.uses.editing() as uses:
@@ -262,10 +261,8 @@ class Volumes(api.Volume_skeleton):
         return lun
 
     @staticmethod
-    def _free_lun(store, taken):
+    def _free_lun(store, taken, held):
         uses = store.uses.load()
-        held = {old["lun"] for path in glob.glob(host.sr_dir("*") + "/sr.json")
-                for old in Store(path.split("/")[-2]).uses.load()["held"].values()}
         free = [n for n in host.LUNS[:-host.OWN_LUNS] if n not in taken | held]
         if free:
             return random.choice(free)  # avoids reusing one just released
@@ -279,7 +276,7 @@ class Volumes(api.Volume_skeleton):
             if let_go(vol, old["wwn"]):
                 with store.uses.editing() as uses:
                     del uses["held"][vol]
-                return Volumes._free_lun(store, taken)
+                return Volumes._free_lun(store, taken, store.held_luns())
         for key, rec in store.meta.load()["vdis"].items():
             vol, lun = rec["vol"], uses["luns"].get(rec["vol"])
             if lun is None or key in uses["used"]:

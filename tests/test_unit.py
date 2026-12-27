@@ -5,7 +5,7 @@ import unittest
 import uuid
 from unittest import mock
 
-from msavol import array, host, meta, volumes
+from msavol import array, host, meta, store, volumes
 
 
 class Names(unittest.TestCase):
@@ -209,14 +209,18 @@ class Mappings(unittest.TestCase):
 
     def test_luns_held_for_any_sr_are_not_used(self):
         """Two SRs of this driver have the same hosts, and so the same LUNs."""
-        held = {"one": {"v": {"wwn": "w", "lun": 64}}, "two": {"u": {"wwn": "x", "lun": 65}}}
+        held = {"one": {"v": {"wwn": "w", "luns": [64]}},
+                "two": {"u": {"wwn": "x", "luns": [65]}}}
         stores = {sr: mock.Mock(sr=sr) for sr in held}
-        for sr, store in stores.items():
-            store.uses.load.return_value = {"luns": {}, "used": {}, "held": held[sr]}
-        with mock.patch.object(volumes, "Store", stores.get), \
+        held_luns = store.Store.held_luns
+        for sr, one in stores.items():
+            one.uses.load.return_value = {"luns": {}, "used": {}, "held": held[sr]}
+        with mock.patch.object(store, "Store", stores.get), \
                 mock.patch.multiple(host, LUNS=range(64, 69), OWN_LUNS=1), \
                 mock.patch("glob.glob", lambda _: ["/x/one/sr.json", "/x/two/sr.json"]):
-            self.assertEqual(volumes.Volumes._free_lun(stores["one"], {66}), 67)
+            found = held_luns(stores["one"])
+            self.assertEqual(found, {64, 65})
+            self.assertEqual(volumes.Volumes._free_lun(stores["one"], {66}, found), 67)
 
     def test_lun_choice_avoids_the_groups_luns(self):
         a = self.array([("OtherLun", str(n), "g1", "G.*.*") for n in host.LUNS
