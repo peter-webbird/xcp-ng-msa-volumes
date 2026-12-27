@@ -198,6 +198,9 @@ block tracking, so switch that off first.
   writes, so switch the VM off and on before a move to those.
 - Such a move also leaves disks on this SR: copies and their snapshots, attached to no VM. Nothing deletes them by itself. Delete them once the VM
   runs well; its own disks are still on the old SR.
+- **Data loss, not only with this SR: do not let the VM reboot during a move to here,** also
+  not by itself after an update. XAPI then goes on without the new writes, reports success
+  and deletes the old disk. The driver cannot tell this from the end of a good move.
 - If a toolstack restart breaks off a move, do not repeat it within the next minutes. XAPI
   may still be cleaning up, and then forgets to finish the second move. With this SR the
   move then fails at the end (`Failed during Synchronisation point 4`), and the VM hangs. Its
