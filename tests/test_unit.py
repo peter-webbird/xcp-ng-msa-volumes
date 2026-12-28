@@ -159,6 +159,17 @@ class Copies(unittest.TestCase):
         self.assertEqual(a.copy_state(name, "600d"), "failed")
 
 
+class Commands(unittest.TestCase):
+
+    def test_one_that_closes_an_output_before_it_ends(self):
+        for early, late in ((1, 2), (2, 1)):
+            called = []
+            script = "exec %d>&-; sleep 0.3; echo done >&%d" % (early, late)
+            out = host.run("sh", "-c", script, meanwhile=lambda: called.append(1))
+            self.assertEqual(out, "done" if late == 1 else "")
+            self.assertTrue(called)
+
+
 class Cgroups(unittest.TestCase):
     def test_tapdisk_leaves_the_service(self):
         """XCP-ng 8.3 has cgroup v1, and 9 has v2."""

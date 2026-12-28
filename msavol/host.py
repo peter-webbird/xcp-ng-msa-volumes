@@ -39,16 +39,18 @@ def opened_as(sr, domain):
 
 
 def run(*cmd, meanwhile=None):
-    """meanwhile is called every 0.1 s until the command is done."""
+    """meanwhile is called every 0.1 s until the command is done. That one must print little:
+    nothing reads it before, as Python 3.6 can fail if it calls communicate() twice."""
     p = subprocess.Popen([str(c) for c in cmd], stdin=subprocess.DEVNULL,
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                          universal_newlines=True)
-    while True:
+    while meanwhile:
         try:
-            out, err = p.communicate(timeout=0.1 if meanwhile else None)
+            p.wait(timeout=0.1)
             break
         except subprocess.TimeoutExpired:
             meanwhile()
+    out, err = p.communicate()
     log.debug("%s -> %d", " ".join(str(c) for c in cmd), p.returncode)
     if p.returncode:
         raise HostError("%s: %s" % (cmd[0], (err or out).strip()))
