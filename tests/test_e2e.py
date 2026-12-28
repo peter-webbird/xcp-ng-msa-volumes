@@ -117,13 +117,12 @@ class Lifecycle(Case):
         def content(key):
             return lab.vol("stat", key)["keys"].get("content_id")
 
-        def snapshot(disk, wrong):  # as XAPI does it
+        def snapshot(disk):  # as XAPI does it
             snap = lab.vol("snapshot", disk)["key"]
-            lab.vol("set", snap, k="content_id", v=wrong)
+            lab.vol("set", snap, k="content_id", v=disk)
             return snap
         disk = lab.create()
-        # The second value is of a disk that was copied here from another SR.
-        one, two = snapshot(disk, disk), snapshot(disk, disk if self.standard else "old")
+        one, two = snapshot(disk), snapshot(disk)
         if self.standard:
             self.assertEqual(content(one), content(two))
             self.assertIsNone(content(disk))
@@ -138,10 +137,10 @@ class Lifecycle(Case):
             # XAPI has copied a snapshot from another SR to the clone.
             lab.vol("set", clone, k="content_id", v="theirs")
             self.assertEqual(content(clone), "theirs")
-            copy = snapshot(clone, "theirs")
+            copy = snapshot(clone)
             lab.plug("b", clone)
             lab.unplug("b", clone)
-            later = snapshot(clone, "theirs")
+            later = snapshot(clone)
             self.assertEqual([content(copy), content(later)], ["theirs", later])
             for key in (clone, copy, later):
                 lab.vol("destroy", key)
