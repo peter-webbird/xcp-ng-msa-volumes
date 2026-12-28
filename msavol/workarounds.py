@@ -305,8 +305,8 @@ def read_write(rec):
 # -- clone-without-type ------------------------------------------------------------
 # XAPI records the type of a disk that it creates or snapshots, but not of a clone, and so
 # not of a disk that was reverted. Moving such a disk to XOSTOR fails, which insists on one.
-# Gone with: xapi-storage-script's vdi_clone_impl setting "vdi-type", as vdi_snapshot_impl
-# does. Not in XAPI 26.25. Only for new clones: those from before still need this.
+# Gone with: xapi-project/xen-api commit a544d88592, on feature/sxm-v3, not in XAPI 26.25. Only
+# for new clones: those from before still need this.
 
 def keys(store, key, rec):
     """What to say of a disk's keys."""
@@ -325,7 +325,9 @@ def keys(store, key, rec):
 # top of a clone of a similar one, it leaves out what is empty, and the other one's data
 # stays there. DATA LOSS.
 # So snapshots get their ID here, and what XAPI sets for them is not used.
-# Gone with: nothing known. Also goes: "written" in uses.py, and "content_id" in volumes.py.
+# Gone with: nothing known. Not with xapi-project/xen-api#7375 (in feature/sxm-v3): it gives
+# such clones their ID, but snapshots of one disk still share theirs. The two get along.
+# Also goes: "written" in uses.py, and "content_id" in volumes.py.
 # shortcut: a clone keeps its ID if the pool master is away when it is first written to, and
 # until it is closed. Its start and its creation need the master, so that takes bad luck.
 
