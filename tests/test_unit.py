@@ -88,8 +88,21 @@ class Replies(unittest.TestCase):
                 a._login()
                 self.assertEqual("".join(tried), asked)
                 self.assertEqual((a.session, a.address), ("key of " + asked[-1], asked[-1]))
+            hung, answer = "", a._get
+
+            def not_ready(address, path, *args):
+                reply = answer(address, path, *args)
+                if address == "y" and path == "show/pools":
+                    reply["status"][0].update({"return-code": -10399, "response": "not ready"})
+                return reply
+            with open(a.hint, "w") as f:
+                f.write("y")
+            a._get, tried = not_ready, []
+            a._login()
+            self.assertEqual(("".join(tried), a.address), ("yx", "x"))
             with open(a.hint, "wb") as f:
                 f.write(b"\xff")  # damaged
+            a._get = get
             hung = "xy"
             for a.patience, waits in ((array.PATIENT, {20, 180}), (5, {5})):
                 waited = []

@@ -152,11 +152,16 @@ class Array:
                 if status["response-type-numeric"] != 0:
                     raise ArrayError("login to %s: %s" % (address, status["response"]))
                 try:  # one was seen to accept logins but never answer a command
-                    self._get(address, "show/pools", {
+                    pools = self._get(address, "show/pools", {
                         "datatype": "json", "sessionKey": status["response"]}, patience)
                 except (OSError, ValueError, http.client.HTTPException) as e:
                     errors.append("%s: login works, commands do not: %s" % (address, e))
                     slow = True
+                    continue
+                if pools["status"][-1]["return-code"] == NOT_READY:  # or to say this for days
+                    errors.append("%s: %s" % (address, pools["status"][-1]["response"]))
+                    busy = time.time() + 3 < deadline
+                    self._close()
                     continue
                 self.session = status["response"]
                 self.address = address
