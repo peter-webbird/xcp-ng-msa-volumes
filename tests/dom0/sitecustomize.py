@@ -30,6 +30,7 @@ if "MSAVOL_HOST" in os.environ:
     cluster.is_master = lambda: HOSTS[NAME]["master"]
     cluster.this_host = lambda: NAME
     disk.RESUME_AFTER = 3
+    disk.COLLECT_AFTER = 2
     array.COPY_POLL = 0.1
     disk.UNMAP_AFTER = disk.USE_AGAIN = 1
     move.BRIEF, move.TIMEOUT, workarounds.RECONNECT = 1 << 20, 5, 2

@@ -24,6 +24,7 @@ RESUME_AFTER = 10  # seconds until a guest resumes if a log switch was killed
 UNMAP_AFTER = 30  # seconds until the array is asked again to unmap a disk
 USE_PATIENCE = 180  # seconds for the master's XAPI to be back, for a VM that is migrated
 USE_AGAIN = 30  # seconds until it is asked again to record who uses a disk
+COLLECT_AFTER = 60  # seconds until a moved VM surely runs again, with all its disks
 
 
 class Disk:
@@ -473,6 +474,12 @@ def _used(sr, vdi, use):
     cluster.on_master("Volumes", "used", sr, [vdi, use])
 
 
+def _collect(sr):
+    """If this fails, the next change to the SR's disks does it."""
+    time.sleep(COLLECT_AFTER)
+    cluster.on_master("Volumes", "collect", sr, [])
+
+
 def _give_up(sr, vdi):
     log.warning("%s: the move to here has failed, closing it", vdi)
     try:
@@ -485,4 +492,5 @@ if __name__ == "__main__":
     import xapi.storage.log  # noqa: F401  (sends logging to SMlog)
     from msavol import disk
     {"resume": disk._watchdog, "unmap": disk._unmap, "use": disk._use,
-     "used": disk._used, "give_up": disk._give_up}[sys.argv[1]](*sys.argv[2:])
+     "used": disk._used, "give_up": disk._give_up,
+     "collect": disk._collect}[sys.argv[1]](*sys.argv[2:])

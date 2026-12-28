@@ -1147,7 +1147,14 @@ class MovesIn(MoveIn):
             self.not_usable(leaf)
             self.refused("not received completely", lab.vol, "compose", leaf, key2=dummy)
             lab.vol("compose", leaf, key2=base)
-            lab.vol("destroy", dummy)
+            volumes = set(lab.array_state())
+            lab.vol("destroy", dummy)  # the VM waits, so the array's part comes later
+            self.assertEqual(set(lab.array_state()), volumes)
+            for _ in range(200):
+                if len(lab.array_state()) == len(volumes) - 2:
+                    break
+                time.sleep(0.1)
+            self.assertEqual(len(lab.array_state()), len(volumes) - 2)
             self.assertEqual(self.read(leaf), expected)
             old, before = expected, leaf
         listed = {v["key"] for v in lab.call("a", "SR.ls", sr=lab.sr)}

@@ -18,6 +18,7 @@ import xapi.storage.api.v5.volume as api
 
 from msavol import array as msa
 from msavol import cluster, host, workarounds
+from msavol.disk import Disk
 from msavol.meta import CBT_BLOCK, VOLUME_SIZE, Meta, MetaError, editing, xapi_bitmap
 from msavol.store import Store, VolumeError
 
@@ -95,7 +96,14 @@ class Volumes(api.Volume_skeleton):
         rec["unsure"] = not workarounds.close_before_delete(store, key, rec)
         if rec["unsure"]:
             log.warning("%s is deleted, but a host may still have it open", key)
+        if doc["vdis"].get(rec["parent"], {}).get("moved"):  # see compose()
+            store.meta.commit(doc)
+            return Disk(store, key).background("collect")
         store.collect(doc)
+
+    @changes
+    def collect(self, store):
+        store.collect(store.meta.load())
 
     @changes
     def clone(self, store, key):
@@ -373,10 +381,12 @@ class Volumes(api.Volume_skeleton):
     @changes
     def compose(self, store, key, key2):
         """Puts a disk on top of another one, which is then gone. The other one's volume
-        has the changes of both already."""
+        has the changes of both already. In a live move, the VM is paused from before this
+        until XAPI has also destroyed the disk's snapshot. That can take the array 10 s, as
+        it deletes two volumes then, so destroy() leaves it for later."""
         doc = store.meta.load()
         rec = store.record(doc, key)
-        store.record(doc, key2)
+        store.record(doc, key2)["moved"] = True
         if rec["incoming"] != key2:
             raise VolumeError("%s was not received completely" % key)
         store.swap(doc, key, key2)
