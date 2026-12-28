@@ -65,7 +65,7 @@ Things to know before choosing it:
   The driver has the array copy such a disk to a new volume first. The pool needs room
   for the copy, and **until it is done XCP-ng cannot create, snapshot or delete any
   disk of this SR**, so backups wait, and fail after about two hours. Running VMs
-  notice nothing. Should the toolstack restart meanwhile, then starting the VM gives up
+  notice nothing, but the disk's own VM only starts when the copy is done. Should the toolstack restart meanwhile, then starting the VM gives up
   the copy, and the disk has to be resized again.
 - A deleted disk keeps its space until its last snapshot or clone is deleted too.
 - A pool that fills up stops writes for everything in it. The driver refuses new
