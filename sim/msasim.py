@@ -371,26 +371,31 @@ class Sim:
             for i in ids:
                 self.fabric.map(i, lun, name, self._backstore(name))
             v["maps"][who] = lun
-        # The array turns mappings to all initiators of a host into one to the host.
-        for h, ids in self.hosts.items():
-            if all(v["maps"].get(i) == lun for i in ids):
+        self._sum_up(v)
+
+    def _sum_up(self, v):
+        """The array lists mappings to all initiators of a host as one to the host, and
+        those to all hosts of a group as one to the group."""
+        maps = {i: lun for who, lun in v["maps"].items() for i in self.members(who)}
+        for whole, ids in [(GROUP + ".*.*", self.initiators)] + [
+                (h + ".*", ids) for h, ids in self.hosts.items()]:
+            luns = {maps.get(i) for i in ids}
+            if len(luns) == 1 and None not in luns:
                 for i in ids:
-                    del v["maps"][i]
-                v["maps"][h + ".*"] = lun
+                    del maps[i]
+                maps[whole] = luns.pop()
+        v["maps"] = maps
 
     def unmap(self, words):
         name, v = words[-1], self.volume(words[-1])
         if "initiator" not in words:
             raise Refused("simulator: what a real array does without initiators is unknown")
-        ids = options(words)["initiator"].split(",")
-        for h, members in self.hosts.items():
-            if h + ".*" in v["maps"] and set(members) <= set(ids):
-                ids = [i for i in ids if i not in members] + [h + ".*"]
-        for who in ids:
-            if who in v["maps"]:  # only in the form it was mapped
-                lun = v["maps"].pop(who)
-                for i in self.members(who):
-                    self.fabric.unmap(i, lun, name)
+        ids = {i for who in options(words)["initiator"].split(",") for i in self.members(who)}
+        # Seen on a real array for all initiators of a host, assumed for a group.
+        v["maps"] = {i: lun for who, lun in v["maps"].items() for i in self.members(who)}
+        for i in ids & set(v["maps"]):
+            self.fabric.unmap(i, v["maps"].pop(i), name)
+        self._sum_up(v)
 
     def show_maps(self, names):
         def entry(who, lun):

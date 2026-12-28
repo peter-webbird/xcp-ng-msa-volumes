@@ -188,8 +188,14 @@ class Lab:
         return reply
 
     def array_state(self):
+        """The driver's volumes by host, also if the array lists them for the whole group."""
         with open(self.dir + "/sim/state.json") as f:
-            return json.load(f)["volumes"]
+            volumes = json.load(f)["volumes"]
+        for name, v in volumes.items():
+            if name.startswith("xv") and "All Hosts.*.*" in v["maps"]:
+                lun = v["maps"].pop("All Hosts.*.*")
+                v["maps"].update({h + ".*": lun for h in self.hosts})
+        return volumes
 
     def close(self):
         """Fails if the driver left anything behind."""

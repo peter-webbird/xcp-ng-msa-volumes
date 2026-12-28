@@ -1793,9 +1793,12 @@ class Luns(UsesCase):
         disk = lab.create()
         vol = lab.document()["vdis"][disk]["vol"]
         open(lab.dir + "/no-share", "w").close()
+        # Not at a random LUN, which may be taken on b.
+        lab.api("map/volume/access/rw/lun/200/initiator/%s/%s" % (
+            ",".join(lab.hosts["a"]["initiators"]), vol))
         lab.plug("a", disk).write(1, 1)
         before = lab.array_state()[vol]["maps"]
-        self.assertEqual(set(before), {"a.*"})
+        self.assertEqual(before, {"a.*": 200})
         os.unlink(lab.dir + "/no-share")
         uri = "msa://%s/%s" % (lab.sr, disk)  # live migration
         lab.call("b", "Datapath.attach", uri=uri, domain="1")

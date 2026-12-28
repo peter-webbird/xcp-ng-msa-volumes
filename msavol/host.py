@@ -255,9 +255,10 @@ def connect(array, name, wwn):
 
 def _unmap(array, name, current, mine):
     """The array lists a mapping to all of a host's initiators as one mapping to
-    the host. Unmapping the initiators again is what is known to work for that."""
-    hosts = [w for w in current if w.endswith(".*") and not w.endswith(".*.*")]
-    array.unmap(name, mine if hosts else list(current))
+    the host, and one to all hosts as one to their group. Unmapping the initiators
+    again is what is known to work for that."""
+    summed_up = any(w.endswith(".*") for w in current)
+    array.unmap(name, mine if summed_up else list(current))
 
 
 def _forget(*scsi_ids):

@@ -280,6 +280,14 @@ class Mappings(unittest.TestCase):
                                     (["600d", None], []), ([None, "600a"], ["md1"])):
                     self.assertEqual(host.raids(wwns), raids)
 
+    def test_one_host_lets_go_of_a_disk_mapped_to_all(self):
+        a = self.array([("x", "5", "g1", "G.*.*"), ("y", "6", "w1", "")])
+        made = []
+        a.unmap = lambda *args: made.append(args)
+        for name in "xy":
+            host._unmap(a, name, a.visible(["w1", "w2"])[name], ["w1", "w2"])
+        self.assertEqual(made, [("x", ["w1", "w2"]), ("y", ["w1"])])
+
     def test_a_group_is_never_unmapped(self):
         a = self.array([])
         self.assertRaises(array.ArrayError, a.unmap, a.prefix + "x", ["G.*.*"])
