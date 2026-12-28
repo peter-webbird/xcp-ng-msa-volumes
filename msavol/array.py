@@ -142,10 +142,10 @@ class Array:
                 except (OSError, ValueError, http.client.HTTPException) as e:
                     errors.append("%s: %s" % (address, e))
                     continue
-                status = reply["status"][-1]
-                if status["return-code"] == NOT_READY:
-                    errors.append("%s: %s" % (address, status["response"]))
-                    busy = time.time() + 3 < deadline
+                status = (reply.get("status") or [{}])[-1]
+                if status.get("return-code", NOT_READY) == NOT_READY:
+                    errors.append("%s: %s" % (address, status.get("response", "no status")))
+                    busy = busy or (time.time() + 3 < deadline and 3)
                     self._close()
                     continue
                 # Unlike other replies, a good login has a non-zero return-code.
@@ -158,9 +158,11 @@ class Array:
                     errors.append("%s: login works, commands do not: %s" % (address, e))
                     slow = True
                     continue
-                if pools["status"][-1]["return-code"] == NOT_READY:  # or to say this for days
-                    errors.append("%s: %s" % (address, pools["status"][-1]["response"]))
-                    busy = time.time() + 3 < deadline
+                answer = (pools.get("status") or [{}])[-1]
+                if answer.get("return-code", NOT_READY) == NOT_READY:  # said for days, too
+                    errors.append("%s: %s" % (address, answer.get("response", "no status")))
+                    # Longer, as each round leaves a session open there.
+                    busy = time.time() + 10 < deadline and 10
                     self._close()
                     continue
                 self.session = status["response"]
@@ -173,7 +175,7 @@ class Array:
                 atexit.register(self._logout)
                 return
             if busy:
-                time.sleep(3)
+                time.sleep(busy)
             elif slow and patience == 20 and self.patience == PATIENT:  # maybe just slow
                 busy, patience = True, 180
         raise ArrayAway("no controller reachable: " + "; ".join(errors))

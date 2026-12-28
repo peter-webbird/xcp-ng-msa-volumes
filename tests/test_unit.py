@@ -88,18 +88,15 @@ class Replies(unittest.TestCase):
                 a._login()
                 self.assertEqual("".join(tried), asked)
                 self.assertEqual((a.session, a.address), ("key of " + asked[-1], asked[-1]))
-            hung, answer = "", a._get
-
-            def not_ready(address, path, *args):
-                reply = answer(address, path, *args)
-                if address == "y" and path == "show/pools":
-                    reply["status"][0].update({"return-code": -10399, "response": "not ready"})
-                return reply
-            with open(a.hint, "w") as f:
-                f.write("y")
-            a._get, tried = not_ready, []
-            a._login()
-            self.assertEqual(("".join(tried), a.address), ("yx", "x"))
+            hung = ""
+            for path in ("login/", "show/pools"):
+                for bad in ({}, {"status": []}, {"status": [{"return-code": -10399}]}):
+                    with open(a.hint, "w") as f:
+                        f.write("y")
+                    a._get, tried = lambda address, p, *args: bad if (
+                        address == "y" and p.startswith(path)) else get(address, p, *args), []
+                    a._login()
+                    self.assertEqual(a.address, "x")
             with open(a.hint, "wb") as f:
                 f.write(b"\xff")  # damaged
             a._get = get
