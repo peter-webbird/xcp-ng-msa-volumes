@@ -306,7 +306,7 @@ def read_write(rec):
 # XAPI records the type of a disk that it creates or snapshots, but not of a clone, and so
 # not of a disk that was reverted. Moving such a disk to XOSTOR fails, which insists on one.
 # Gone with: xapi-storage-script's vdi_clone_impl setting "vdi-type", as vdi_snapshot_impl
-# does. Not in XAPI 26.25.
+# does. Not in XAPI 26.25. Only for new clones: those from before still need this.
 
 def keys(rec):
     if "clone-without-type" in STANDARD or rec["keys"].get("vdi-type"):

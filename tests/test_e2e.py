@@ -141,6 +141,11 @@ class Lifecycle(Case):
         clone = lab.vol("clone", snap)["key"]
         self.assertEqual(lab.vol("stat", clone)["keys"].get("vdi-type"),
                          None if self.standard else "user")  # XAPI sets none for a clone
+        for value in ("", "cbt_metadata"):
+            lab.vol("set", clone, k="vdi-type", v=value)
+            self.assertEqual(lab.vol("stat", clone)["keys"]["vdi-type"],
+                             value or ("" if self.standard else "user"))
+        lab.vol("unset", clone, k="vdi-type")
         c = lab.plug("a", clone)
         c.write(0, 3)
         lab.unplug("a", clone)
