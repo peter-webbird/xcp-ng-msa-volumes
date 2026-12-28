@@ -302,6 +302,18 @@ def read_write(rec):
     return True
 
 
+# -- clone-without-type ------------------------------------------------------------
+# XAPI records the type of a disk that it creates or snapshots, but not of a clone, and so
+# not of a disk that was reverted. Moving such a disk to XOSTOR fails, which insists on one.
+# Gone with: xapi-storage-script's vdi_clone_impl setting "vdi-type", as vdi_snapshot_impl
+# does. Not in XAPI 26.25.
+
+def keys(rec):
+    if "clone-without-type" in STANDARD or rec["keys"].get("vdi-type"):
+        return rec["keys"]
+    return dict(rec["keys"], **{"vdi-type": "user"})
+
+
 # -- backup-disk-uuid --------------------------------------------------------------
 # xe-restore-metadata looks for the disk of xe-backup-metadata by a UUID that it computes,
 # but XAPI does not tell drivers of this kind which UUID it wants for a new disk.

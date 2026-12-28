@@ -139,6 +139,8 @@ class Lifecycle(Case):
 
         self.assertEqual(lab.contents(snap, 8), [1] * 8)
         clone = lab.vol("clone", snap)["key"]
+        self.assertEqual(lab.vol("stat", clone)["keys"].get("vdi-type"),
+                         None if self.standard else "user")  # XAPI sets none for a clone
         c = lab.plug("a", clone)
         c.write(0, 3)
         lab.unplug("a", clone)

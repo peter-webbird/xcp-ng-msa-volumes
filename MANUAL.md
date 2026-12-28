@@ -354,6 +354,7 @@ from being used are no workarounds, and stay.
 | `stat-before-close` | A VM's disk stays open if the VM is stopped while the storage is away |
 | `tapdisk-sleeps` | A snapshot can pause a VM for up to 10 minutes |
 | `replica-read-only` | Replicas on other SRs cannot be written by Xen Orchestra |
+| `clone-without-type` | A clone or a disk that was reverted cannot be moved to XOSTOR |
 | `backup-disk-uuid` | `xe-restore-metadata` needs `-o` to find the backup |
 
 ## Lab
