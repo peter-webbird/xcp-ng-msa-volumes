@@ -284,7 +284,7 @@ class Volumes(api.Volume_skeleton):
             if not unused and lun is not None:
                 with store.uses.editing() as uses:
                     uses["luns"][vol] = lun
-        if unused and store.array.luns().get(vol):
+        if unused:
             store.array.unmap_all(vol)
         return unused
 

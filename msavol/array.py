@@ -377,9 +377,7 @@ class Array:
         if wwn and volume.wwn != wwn:
             raise ArrayError("refusing to delete %s: WWN is %s, expected %s"
                              % (name, volume.wwn, wwn))
-        views = self.call("show", "maps", name).get("volume-view", [])
-        if any(m.get("lun") for v in views for m in v.get("volume-view-mappings", [])):
-            self.call("unmap", "volume", name)
+        self.unmap_all(name)
         self.call("delete", "snapshot" if is_snapshot else "volumes", name)
 
     def map(self, name, lun, initiators):
@@ -388,8 +386,10 @@ class Array:
                   "initiator", ",".join(initiators), name)
 
     def unmap_all(self, name):
-        self._own(name)
-        self.call("unmap", "volume", name)
+        """Names the initiators: HPE's guide is not clear about what happens without."""
+        mapped = [i for i in self.luns().get(name, {}) if i]
+        if mapped:
+            self.unmap(name, sorted(mapped))
 
     def unmap(self, name, who):
         self._own(name)

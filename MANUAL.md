@@ -277,8 +277,9 @@ it. With the setting, it worked in the lab.
   to avoid their LUNs, and never changed. A host finds a disk by its LUN, but only opens it
   if the array gives it the right WWN.
 - Disks stay mapped until they are deleted, also when a host leaves the pool or the SR is
-  forgotten. To take them away from a host for good, use `unmap volume initiator <host's
-  initiators> <volumes>` on the array.
+  forgotten. Only growing a clone or a reverted disk unmaps it, until its VM's next start. To
+  take them away from a host for good, use `unmap volume initiator <host's initiators>
+  <volumes>` on the array.
 - Before a host writes to a disk, the pool master records that. A second host is refused
   while the first has the disk open or does not answer. A VM that reboots while XAPI or the
   master is away still starts again on its own host. The records are in `uses.py`'s document

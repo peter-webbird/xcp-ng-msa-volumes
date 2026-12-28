@@ -380,8 +380,9 @@ class Sim:
 
     def unmap(self, words):
         name, v = words[-1], self.volume(words[-1])
-        ids = options(words)["initiator"].split(",") if "initiator" in words else \
-            list(v["maps"])
+        if "initiator" not in words:
+            raise Refused("simulator: what a real array does without initiators is unknown")
+        ids = options(words)["initiator"].split(",")
         for h, members in self.hosts.items():
             if h + ".*" in v["maps"] and set(members) <= set(ids):
                 ids = [i for i in ids if i not in members] + [h + ".*"]

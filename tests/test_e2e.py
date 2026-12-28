@@ -219,7 +219,7 @@ class Lifecycle(Case):
         lab.vol("destroy", disk)
         lab.call("b", "SR.attach", configuration=lab.conf)
         self.assertEqual(lab.array_state()["OtherLun"]["maps"], {"All Hosts.*.*": 3})
-        lab.api("unmap/volume/OtherLun")
+        lab.api("unmap/volume/initiator/All%20Hosts.*.*/OtherLun")
         lab.api("delete/volumes/OtherLun")
 
     def test_zz_sr_goes_away_completely(self):
@@ -1854,7 +1854,8 @@ class HeldLuns(UsesCase):
         self.down("b")
         vol = lab.document()["vdis"][old]["vol"]
         lab.vol("destroy", old, crash="no-delete")
-        lab.api("unmap/volume/" + vol)  # a try that only got as far as this
+        lab.api("unmap/volume/initiator/%s/%s" % (
+            ",".join(i for h in lab.hosts.values() for i in h["initiators"]), vol))  # a try that only got as far as this
         lab.vol("destroy", lab.create())  # tries again
         self.assertNotIn(vol, lab.array_state())
         self.assertIn([lun], self.held())
