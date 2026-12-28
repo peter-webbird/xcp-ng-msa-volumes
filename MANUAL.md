@@ -129,7 +129,8 @@ VM they belong to is in the [backup](#disaster-recovery), if there is one.
 **Never connect an SR to two pools at the same time.** Neither notices the other in time,
 and both write to its records. Disconnect it from the old pool first, or be sure that
 its hosts are off for good. The SR's volumes stay mapped to the old hosts, so unmap them on
-the array: `unmap volume <volumes>`, for all whose names begin with the SR's prefix.
+the array: `unmap volume initiator <old hosts' initiators> <volumes>`, for all whose names
+begin with the SR's prefix.
 
 List the SRs in a pool of the array. This only reads:
 
@@ -277,9 +278,9 @@ it. With the setting, it worked in the lab.
   to avoid their LUNs, and never changed. A host finds a disk by its LUN, but only opens it
   if the array gives it the right WWN.
 - Disks stay mapped until they are deleted, also when a host leaves the pool or the SR is
-  forgotten. Only growing a clone or a reverted disk unmaps it, until its VM's next start. To
-  take them away from a host for good, use `unmap volume initiator <host's initiators>
-  <volumes>` on the array.
+  forgotten. Exceptions, until the VM's next start: a clone or a reverted disk that was grown,
+  and a disk that gave its LUN away. To take them away from a host for good, use `unmap
+  volume initiator <host's initiators> <volumes>` on the array.
 - Before a host writes to a disk, the pool master records that. A second host is refused
   while the first has the disk open or does not answer. A VM that reboots while XAPI or the
   master is away still starts again on its own host. The records are in `uses.py`'s document
