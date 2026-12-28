@@ -382,8 +382,9 @@ class Volumes(api.Volume_skeleton):
     def compose(self, store, key, key2):
         """Puts a disk on top of another one, which is then gone. The other one's volume
         has the changes of both already. In a live move, the VM is paused from before this
-        until XAPI has also destroyed the disk's snapshot. That can take the array 10 s, as
-        it deletes two volumes then, so destroy() leaves it for later."""
+        until XAPI has also destroyed the disk's snapshot, and that for each of its disks.
+        The array can need 10 s to delete the two volumes that are left over, so destroy()
+        leaves that for later, and nothing is deleted here."""
         doc = store.meta.load()
         rec = store.record(doc, key)
         store.record(doc, key2)["moved"] = True
@@ -392,7 +393,6 @@ class Volumes(api.Volume_skeleton):
         store.swap(doc, key, key2)
         rec["incoming"] = None
         store.meta.commit(doc)
-        store.collect(doc)
 
     @changes
     def set(self, store, key, k, v):

@@ -24,7 +24,7 @@ RESUME_AFTER = 10  # seconds until a guest resumes if a log switch was killed
 UNMAP_AFTER = 30  # seconds until the array is asked again to unmap a disk
 USE_PATIENCE = 180  # seconds for the master's XAPI to be back, for a VM that is migrated
 USE_AGAIN = 30  # seconds until it is asked again to record who uses a disk
-COLLECT_AFTER = 60  # seconds until a moved VM surely runs again, with all its disks
+COLLECT_AFTER = 60  # seconds; by then a moved VM should run again, with all its disks
 
 
 class Disk:
