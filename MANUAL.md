@@ -149,6 +149,11 @@ Then introduce the SR, and connect every host of the pool to it:
     xe pbd-plug uuid=<PBD>
 
 `xe pbd-destroy` also deletes the PBD's secret, so make a new one to connect it again.
+**After `xe sr-create`, all hosts use the same secret, so `xe pbd-destroy` for one host takes the
+array's password away from all of them.** Running VMs go on, but the driver can no longer change
+anything on the array. Then connect every host again, one at a time: move its VMs away, `xe pbd-unplug`,
+`xe pbd-destroy`, and the commands above, with a new secret. Going by XAPI's source, `xe pool-eject`
+and `xe host-forget` do not delete it; that is not tested.
 
 ## Disaster recovery
 
