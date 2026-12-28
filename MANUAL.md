@@ -65,8 +65,9 @@ Things to know before choosing it:
   The driver has the array copy such a disk to a new volume first. The pool needs room
   for the copy, and **until it is done XCP-ng cannot create, snapshot or delete any
   disk of this SR**, so backups wait, and fail after about two hours. Running VMs
-  notice nothing, but the disk's own VM only starts when the copy is done. Should the toolstack restart meanwhile, then starting the VM gives up
-  the copy, and the disk has to be resized again.
+  notice nothing, but the disk's own VM only starts when the copy is done.
+  Should the toolstack restart meanwhile, then starting the VM gives up the copy, and
+  the disk has to be resized again.
 - A deleted disk keeps its space until its last snapshot or clone is deleted too.
 - A pool that fills up stops writes for everything in it. The driver refuses new
   disks and snapshots below `min_free_gib` (default 400, about where the array's own
@@ -354,6 +355,7 @@ from being used are no workarounds, and stay.
 | `stat-before-close` | A VM's disk stays open if the VM is stopped while the storage is away |
 | `tapdisk-sleeps` | A snapshot can pause a VM for up to 10 minutes |
 | `replica-read-only` | Replicas on other SRs cannot be written by Xen Orchestra |
+| `wrong-content-id` | **Data loss:** after a VM with several snapshots was moved here, a snapshot can contain old data of another one |
 | `clone-without-type` | A clone or a disk that was reverted cannot be moved to XOSTOR |
 | `backup-disk-uuid` | `xe-restore-metadata` needs `-o` to find the backup |
 

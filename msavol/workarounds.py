@@ -308,10 +308,32 @@ def read_write(rec):
 # Gone with: xapi-storage-script's vdi_clone_impl setting "vdi-type", as vdi_snapshot_impl
 # does. Not in XAPI 26.25. Only for new clones: those from before still need this.
 
-def keys(rec):
-    if "clone-without-type" in STANDARD or rec["keys"].get("vdi-type"):
-        return rec["keys"]
-    return dict(rec["keys"], **{"vdi-type": "user"})
+def keys(store, key, rec):
+    """What to say of a disk's keys."""
+    known = dict(rec["keys"], **content_id(store, key, rec))
+    if "clone-without-type" not in STANDARD and not known.get("vdi-type"):
+        known["vdi-type"] = "user"
+    return known
+
+
+# -- wrong-content-id --------------------------------------------------------------
+# To copy only differences, XAPI looks for disks with the same content_id, which means the
+# same data. But all snapshots of a disk here get that disk's ID, a clone gets none, and
+# writing to a disk does not change its ID. So XAPI copies a snapshot from another SR on top
+# of a clone of a similar one, but leaves out what is empty: it then has the other one's
+# data there. DATA LOSS.
+# Gone with: nothing known. Also goes: "written" in uses.py, and the ID in Volumes.clone().
+
+def content_id(store, key, rec):
+    known = rec["keys"].get("content_id")
+    if "wrong-content-id" in STANDARD:
+        return {}
+    if not rec["rw"]:
+        same = known and known != rec["keys"].get("snapshot_of")
+        return {"content_id": known if same else key}
+    if known and key not in store.uses.load().get("written", ()):
+        return {"content_id": known}
+    return {"content_id": str(uuid.uuid4())}  # equal to no other, nor to itself later
 
 
 # -- backup-disk-uuid --------------------------------------------------------------

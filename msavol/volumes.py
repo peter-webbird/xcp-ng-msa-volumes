@@ -103,7 +103,10 @@ class Volumes(api.Volume_skeleton):
         src = self._source(store, doc, key)
         return store.add(doc, lambda _, vol: store.array.snapshot(src["vol"], vol),
                          name=src["name"], description=src["description"],
-                         size=src["size"], parent=key, sharable=src["sharable"])
+                         size=src["size"], parent=key, sharable=src["sharable"],
+                         # Nothing notes when a sharable disk is written to.
+                         keys={} if src["sharable"] else
+                         workarounds.content_id(store, key, src))
 
     @changes
     def snapshot(self, store, key):
@@ -321,6 +324,10 @@ class Volumes(api.Volume_skeleton):
                     disks = store.meta.load()["vdis"]
                     uses["used"] = {k: u for k, u in uses["used"].items() if k in disks}
                     uses["used"][key] = {"host": me, "id": use}
+                    written = {k for k in uses.get("written", ()) if k in disks}
+                    if disks.get(key, {"keys": {}})["keys"].get("content_id"):
+                        written.add(key)
+                    uses["written"] = sorted(written)
                     return None
 
     @staticmethod
@@ -378,6 +385,9 @@ class Volumes(api.Volume_skeleton):
     def set(self, store, key, k, v):
         with editing(store.meta) as doc:
             store.record(doc, key)["keys"][k] = v
+        if k == "content_id":
+            with store.uses.editing() as uses:
+                uses["written"] = [d for d in uses.get("written", ()) if d != key]
 
     @changes
     def unset(self, store, key, k):

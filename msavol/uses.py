@@ -5,6 +5,7 @@ while the array's management is away, but not on two hosts at once.
   used  {disk: {"host": UUID, "id": of this use}}, for each that a host may write to
   held  {array volume: {"wwn", "luns"}}, for each that was deleted while a host did not
         answer. If that host still writes to it, no other volume may be at that LUN.
+  written  [disk], each that was written to since it got its content_id, see workarounds.py
 
 A document of its own on the metadata volume, because the SR's records are locked for hours
 while the array copies a disk. Only the pool master changes it, any host may read it.
@@ -16,7 +17,7 @@ from msavol import host
 from msavol.meta import SECOND, Meta
 
 
-EMPTY = {"luns": {}, "used": {}, "held": {}}
+EMPTY = {"luns": {}, "used": {}, "held": {}, "written": []}
 
 
 class Uses:

@@ -111,6 +111,42 @@ class Lifecycle(Case):
         os.unlink(lab.dir + "/xcp-ng-9")
         lab.vol("destroy", disk)
 
+    def test_equal_content_ids_mean_equal_data(self):
+        lab = self.lab
+
+        def content(key):
+            return lab.vol("stat", key)["keys"].get("content_id")
+
+        def snapshot(disk):  # as XAPI does it
+            snap = lab.vol("snapshot", disk)["key"]
+            lab.vol("set", snap, k="snapshot_of", v=disk)
+            lab.vol("set", snap, k="content_id", v=disk)
+            return snap
+        disk = lab.create()
+        one, two = snapshot(disk), snapshot(disk)
+        if self.standard:
+            self.assertEqual(content(one), content(two))
+            self.assertIsNone(content(disk))
+        else:
+            self.assertEqual([content(one), content(two)], [one, two])
+            self.assertNotEqual(content(disk), content(disk))
+            clone = lab.vol("clone", one)["key"]
+            self.assertEqual(content(clone), one)
+            lab.plug("b", clone)
+            lab.unplug("b", clone)
+            self.assertNotIn(content(clone), (one, content(clone)))
+            # XAPI has copied a snapshot from another SR to the clone.
+            lab.vol("set", clone, k="content_id", v="theirs")
+            self.assertEqual(content(clone), "theirs")
+            copy = lab.vol("snapshot", clone)["key"]
+            lab.vol("set", copy, k="snapshot_of", v=clone)
+            lab.vol("set", copy, k="content_id", v="theirs")
+            lab.vol("destroy", clone)
+            self.assertEqual(content(copy), "theirs")
+            lab.vol("destroy", copy)
+        for key in (disk, one, two):
+            lab.vol("destroy", key)
+
     def test_whole_life(self):
         lab = self.lab
         meta_only = set(lab.array_state())
@@ -186,6 +222,7 @@ class Lifecycle(Case):
         lab.vol("unset", disk, "b", k="x")
         lab.vol("set_name", disk, new_name="caf\u00e9")
         stat = lab.vol("stat", disk, "b")
+        stat["keys"].pop("content_id", None)  # see wrong-content-id
         self.assertEqual((stat["name"], stat["keys"], stat["virtual_size"]),
                          ("caf\u00e9", {"vdi-type": "user"}, 8 << 20))
         lab.vol("resize", disk, new_size=100 << 20)
@@ -1553,12 +1590,17 @@ class Outages(Case):
         disk, snap = self.tracked()
         guest = lab.plug("b", disk)
         guest.write(1, 1)
-        known = lab.vol("stat", disk, "b")
+
+        def stat():
+            found = lab.vol("stat", disk, "b")
+            found["keys"].pop("content_id")  # new each time, see wrong-content-id
+            return found
+        known = stat()
         before = self.maps("b")
         for again in (True, False):
             open(lab.dir + "/outage", "w").close()
             self.refused("Input/output error", lab.vol, "stat", disk, "a")
-            self.assertEqual(lab.vol("stat", disk, "b"), known)  # xapi asks this first
+            self.assertEqual(stat(), known)  # xapi asks this first
             lab.unplug("b", disk)
             self.assertFalse(os.path.exists("/proc/%d" % guest.pid))
             self.assertFalse(os.path.exists("%s/b/run/%s/%s.json" % (
