@@ -167,8 +167,7 @@ class Volumes(api.Volume_skeleton):
         store.meta.commit(doc)
         return None
 
-    @staticmethod
-    def _start_copy(store, doc, key, size):
+    def _start_copy(self, store, doc, key, size):
         rec = doc["vdis"][key]
         rec["copy"] = None
         store.collect(doc)
@@ -180,6 +179,9 @@ class Volumes(api.Volume_skeleton):
             in_use, sure = cluster.ask_hosts("attached", store.sr, key)
             if in_use or not sure:
                 raise VolumeError("the disk is in use, or a host did not answer")
+            with host.lock("share"):
+                if not self._take_away(store, rec["vol"], rec["wwn"]):
+                    raise VolumeError("the disk is in use")
             new["wwn"] = store.array.copy(rec["vol"], new["vol"]).wwn
         except Exception:
             rec["copy"] = None
@@ -219,6 +221,8 @@ class Volumes(api.Volume_skeleton):
         the disk before that calls this too, to give up the copy."""
         doc = store.meta.load()
         rec = store.record(doc, key)
+        if rec["copy"] is None and not complete:
+            return  # given up already
         if rec["copy"] != copy:
             raise VolumeError("the disk was used while it was being resized")
         if complete:
@@ -261,37 +265,45 @@ class Volumes(api.Volume_skeleton):
         return lun
 
     @staticmethod
-    def _free_lun(store, taken, held):
+    def _let_go(store, vol, wwn):
+        opened, sure = cluster.ask_hosts("let_go", store.sr, vol, wwn)
+        if not sure:
+            raise host.HostError("a host does not answer, so %s stays mapped" % vol)
+        return not opened
+
+    @classmethod
+    def _take_away(cls, store, vol, wwn):
+        """Unmaps a volume from all hosts: the array only copies one that is not mapped, and
+        others may need its LUN. Returns False if a disk has it open."""
+        with store.uses.editing() as uses:  # first, so that no host finds it any more
+            lun = uses["luns"].pop(vol, None)
+        unused = False
+        try:
+            unused = cls._let_go(store, vol, wwn)
+        finally:
+            if not unused and lun is not None:
+                with store.uses.editing() as uses:
+                    uses["luns"][vol] = lun
+        if unused and store.array.luns().get(vol):
+            store.array.unmap_all(vol)
+        return unused
+
+    @classmethod
+    def _free_lun(cls, store, taken, held):
         uses = store.uses.load()
         free = [n for n in host.LUNS[:-host.OWN_LUNS] if n not in taken | held]
         if free:
             return random.choice(free)  # avoids reusing one just released
-
-        def let_go(vol, wwn):
-            opened, sure = cluster.ask_hosts("let_go", store.sr, vol, wwn)
-            if not sure:  # and it takes long, so do not ask for the next one
-                raise host.HostError("no free LUN left, and a host does not answer")
-            return not opened
+        # If a host does not answer, that takes long, so the next disk is not tried.
         for vol, old in uses["held"].items():
-            if let_go(vol, old["wwn"]):
+            if cls._let_go(store, vol, old["wwn"]):
                 with store.uses.editing() as uses:
                     del uses["held"][vol]
-                return Volumes._free_lun(store, taken, store.held_luns())
+                return cls._free_lun(store, taken, store.held_luns())
         for key, rec in store.meta.load()["vdis"].items():
-            vol, lun = rec["vol"], uses["luns"].get(rec["vol"])
-            if lun is None or key in uses["used"]:
-                continue
-            with store.uses.editing() as now:  # first, so that no host finds it any more
-                del now["luns"][vol]
-            unused = False
-            try:
-                unused = let_go(vol, rec["wwn"])
-            finally:
-                if not unused:
-                    with store.uses.editing() as now:
-                        now["luns"][vol] = lun
-            if unused:
-                store.array.unmap_all(vol)
+            lun = uses["luns"].get(rec["vol"])
+            if lun is not None and key not in uses["used"] and \
+                    cls._take_away(store, rec["vol"], rec["wwn"]):
                 return lun
         raise host.HostError("no free LUN left")
 

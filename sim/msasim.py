@@ -271,6 +271,8 @@ class Sim:
     def copy(self, name, source):
         """The data is there at once, but only this simulator's own log says when a
         real array would be ready. Until then it refuses any use of the new volume."""
+        if self.volume(source)["maps"]:
+            raise Refused("Cannot copy a volume that is mapped.", -10733)
         self._add(name, self.volume(source)["size"], None, "medium", source)
         self.state["copies"][name] = {"source": source, "started": time.time()}
         self._event("251", "A virtual volume-copy operation started. (source: %s, "
