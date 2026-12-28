@@ -216,6 +216,11 @@ block tracking, so switch that off first.
   [below](#workarounds), can get each other's data on the way back. Before such a move, do
   this for each of them: `xe vdi-param-remove uuid=<snapshot's disk>
   param-name=other-config param-key=content_id`.
+- **QCOW2 disks with snapshots:** on XCP-ng 8.3, delete all snapshots of such a VM before you
+  move it from another SR to this one, or between others. XCP-ng itself can leave another
+  snapshot's data where a disk should be empty, and this driver cannot prevent that. Seen in a
+  simulation, not on real hosts yet. VHD disks are not affected. To see which disks are QCOW2:
+  `xe vdi-list params=uuid,name-label,sm-config | grep -i -B2 qcow2`.
 - After a move that failed or was cancelled, the next one of the same VM may fail too, with
   `MIRROR_FAILED` or a long error that does not say why. The driver refuses it if the VM's
   writes do not arrive, see `stale-mirror` [below](#workarounds). The VM runs on with all its
