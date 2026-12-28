@@ -278,8 +278,8 @@ class Array:
     def visible(self, initiators):
         """{volume: {who: LUN}} for a host with these initiators, any owner.
 
-        The array lists a mapping only under the initiator, host or host group
-        it was made for, so "who" is any of those, in the form unmap expects.
+        The array lists a mapping only under the initiator, or under the host or host
+        group if all of theirs have it at the same LUN, so "who" is any of those.
         """
         mine = set(initiators)
         names = mine | {"all other initiators"}

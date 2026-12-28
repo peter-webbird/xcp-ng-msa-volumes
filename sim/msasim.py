@@ -391,7 +391,7 @@ class Sim:
         if "initiator" not in words:
             raise Refused("simulator: what a real array does without initiators is unknown")
         ids = {i for who in options(words)["initiator"].split(",") for i in self.members(who)}
-        # Seen on a real array for all initiators of a host, assumed for a group.
+        # Seen on a real array, for a host and for one host out of a group.
         v["maps"] = {i: lun for who, lun in v["maps"].items() for i in self.members(who)}
         for i in ids & set(v["maps"]):
             self.fabric.unmap(i, v["maps"].pop(i), name)
