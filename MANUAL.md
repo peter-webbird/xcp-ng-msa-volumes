@@ -86,6 +86,9 @@ Things to know before choosing it:
 - After a host has crashed, deleting a disk takes up to half a minute longer for each disk,
   until XCP-ng notices that the host is gone. The driver asks every host whether a failed
   move left the disk open. In the lab that lasted for less than 90 seconds.
+- If a host loses all its paths to the array, its VMs wait. After about 90 seconds they get
+  disk errors, by XCP-ng's multipath settings for the MSA 2060 (`no_path_retry 18`). Its LVM SRs
+  on the array do the same. Restart those VMs once the paths are back.
 - If a controller does not answer, the driver tries the next one in `address`. That takes
   up to a minute, or 20 seconds if the controller accepts the login but not commands.
   The host then keeps using the one that worked, until that one fails or the host
