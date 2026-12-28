@@ -54,7 +54,8 @@ class Store:
             "read_write": workarounds.read_write(rec),
             "sharable": rec["sharable"], "virtual_size": rec["size"],
             "physical_utilisation": allocated,
-            "uri": ["msa://%s/%s" % (self.sr, key)], "keys": workarounds.keys(self, key, rec),
+            "uri": ["msa://%s/%s" % (self.sr, key)],
+            "keys": workarounds.keys(self, key, rec),
             "cbt_enabled": rec["cbt"],
         }
 

@@ -310,30 +310,36 @@ def read_write(rec):
 
 def keys(store, key, rec):
     """What to say of a disk's keys."""
-    known = dict(rec["keys"], **content_id(store, key, rec))
+    known = dict(rec["keys"])
     if "clone-without-type" not in STANDARD and not known.get("vdi-type"):
         known["vdi-type"] = "user"
+    if "wrong-content-id" not in STANDARD:  # a new ID is equal to no other
+        known["content_id"] = content_id(store, key, rec) or str(uuid.uuid4())
     return known
 
 
 # -- wrong-content-id --------------------------------------------------------------
 # To copy only differences, XAPI looks for disks with the same content_id, which means the
-# same data. But all snapshots of a disk here get that disk's ID, a clone gets none, and
-# writing to a disk does not change its ID. So XAPI copies a snapshot from another SR on top
-# of a clone of a similar one, but leaves out what is empty: it then has the other one's
-# data there. DATA LOSS.
-# Gone with: nothing known. Also goes: "written" in uses.py, and the ID in Volumes.clone().
+# same data. But here it gives one ID to all snapshots of a disk and none to a clone, and a
+# disk keeps its ID when it is written to. When it then copies a snapshot from another SR on
+# top of a clone of a similar one, it leaves out what is empty, and the other one's data
+# stays there. DATA LOSS.
+# So snapshots get their ID here, and what XAPI sets for them is not used.
+# Gone with: nothing known. Also goes: "written" in uses.py, and "content_id" in volumes.py.
+# shortcut: a clone keeps its ID if the pool master is away when it is first written to, and
+# until it is closed. Its start and its creation need the master, so that takes bad luck.
 
 def content_id(store, key, rec):
-    known = rec["keys"].get("content_id")
+    """None if no other disk can have the same data."""
     if "wrong-content-id" in STANDARD:
-        return {}
+        return None
     if not rec["rw"]:
-        same = known and known != rec["keys"].get("snapshot_of")
-        return {"content_id": known if same else key}
-    if known and key not in store.uses.load().get("written", ()):
-        return {"content_id": known}
-    return {"content_id": str(uuid.uuid4())}  # equal to no other, nor to itself later
+        return rec.get("content_id") or key
+    known = rec["keys"].get("content_id")
+    # Nothing notes when a sharable disk is written to.
+    if known and not rec["sharable"] and key not in store.uses.load().get("written", ()):
+        return known
+    return None
 
 
 # -- backup-disk-uuid --------------------------------------------------------------

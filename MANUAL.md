@@ -211,6 +211,11 @@ block tracking, so switch that off first.
   arrive completely cannot be started; delete it, the original is still there.
   XAPI leaves such disks open if the toolstack restarted meanwhile. The driver then closes
   them itself.
+- **Back to this SR, with snapshots:** snapshots that came to XOSTOR, LVM or NFS from a
+  driver of this kind (SMAPIv3), or from this one before it had `wrong-content-id`
+  [below](#workarounds), can get each other's data on the way back. Before such a move, do
+  this for each of them: `xe vdi-param-remove uuid=<snapshot's disk>
+  param-name=other-config param-key=content_id`.
 - After a move that failed or was cancelled, the next one of the same VM may fail too, with
   `MIRROR_FAILED` or a long error that does not say why. The driver refuses it if the VM's
   writes do not arrive, see `stale-mirror` [below](#workarounds). The VM runs on with all its
@@ -355,7 +360,7 @@ from being used are no workarounds, and stay.
 | `stat-before-close` | A VM's disk stays open if the VM is stopped while the storage is away |
 | `tapdisk-sleeps` | A snapshot can pause a VM for up to 10 minutes |
 | `replica-read-only` | Replicas on other SRs cannot be written by Xen Orchestra |
-| `wrong-content-id` | **Data loss:** after a VM with several snapshots was moved here, a snapshot can contain old data of another one |
+| `wrong-content-id` | **Data loss:** after a VM that was reverted was moved here with its snapshots, one of them, or its disk, can have another one's data where it should be empty |
 | `clone-without-type` | A clone or a disk that was reverted cannot be moved to XOSTOR |
 | `backup-disk-uuid` | `xe-restore-metadata` needs `-o` to find the backup |
 

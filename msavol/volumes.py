@@ -101,12 +101,13 @@ class Volumes(api.Volume_skeleton):
     def clone(self, store, key):
         doc = store.meta.load()
         src = self._source(store, doc, key)
-        return store.add(doc, lambda _, vol: store.array.snapshot(src["vol"], vol),
-                         name=src["name"], description=src["description"],
-                         size=src["size"], parent=key, sharable=src["sharable"],
-                         # Nothing notes when a sharable disk is written to.
-                         keys={} if src["sharable"] else
-                         workarounds.content_id(store, key, src))
+
+        def make(new, vol):
+            store.array.snapshot(src["vol"], vol)
+            same = workarounds.content_id(store, key, src)
+            doc["vdis"][new]["keys"] = {"content_id": same} if same else {}
+        return store.add(doc, make, name=src["name"], description=src["description"],
+                         size=src["size"], parent=key, sharable=src["sharable"])
 
     @changes
     def snapshot(self, store, key):
@@ -122,6 +123,8 @@ class Volumes(api.Volume_skeleton):
                 src["segs"].append({"snap": snap, "log": new})
                 store.switch_log(doc, key, new)
             store.array.snapshot(src["vol"], vol)
+            # Asked afterwards, as the disk may be opened meanwhile.
+            doc["vdis"][snap]["content_id"] = workarounds.content_id(store, key, src)
         return store.add(doc, make, name=src["name"], description=src["description"],
                          size=src["size"], parent=key, rw=False, cbt=src["cbt"])
 
