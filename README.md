@@ -5,15 +5,18 @@ or iSCSI. The array allocates space as the VM writes. Snapshots share unchanged 
 with the original disk, so each snapshot needs space only for blocks that change.
 
 **Prototype. Do not use it for data you need.** The driver passed lab tests on two
-XCP-ng 8.3 hosts connected to a simulated array over iSCSI. The array commands work on
-a real MSA 2060, but no one has run the driver with a real MSA 2060 yet.
+XCP-ng 8.3 hosts connected to a simulated array over iSCSI. Since 28 December 2026 it also
+runs on a real MSA 2060 with three XCP-ng 8.3 hosts over Fibre Channel, so far with **one
+Linux test VM** and no real data. The [manual](MANUAL.md#tests-on-a-real-array) lists what
+passed there.
 
-The lab used paravirtualised (PV) guests. Fibre Channel, fully virtualised (HVM) guests
-such as Windows, pools of three or more hosts and runs lasting days remain
-untested. On the real array, the volume copy command has only been tried on empty volumes.
+Not tested on a real array yet: many VMs or large disks, a full pool, controller failover,
+a longer loss of a Fibre Channel path, a host crash, high availability and runs lasting
+weeks. No one has tested Windows guests.
 
 **Backups do not work on the December 2026 XCP-ng 9.0 Alpha.** Both Xen Orchestra
-backups and `xe vdi-export` fail with this driver.
+backups and `xe vdi-export` fail with this driver. Otherwise a version from 28 December
+passed its lab tests there. Release 0.1 is newer and has not been run on 9.0.
 
 HPE, Vates and the XCP-ng project did not make this driver and do not support it.
 
@@ -34,13 +37,12 @@ Use an up-to-date XCP-ng 8.3 **test pool**. The example uses pool A on the array
   automatically, including after a reboot. The driver creates and maps the volumes.
 - Check that every host can reach both controllers over HTTPS on the management network.
 
-### 2. Build the packages
+### 2. Get the package
 
-From the project root on a Linux machine with `rpmbuild`, run:
-
-    rpm/build.sh
-
-The script builds packages for XCP-ng 8.3 and 9.0. Copy the 8.3 RPM to every host.
+Download the RPM for XCP-ng 8.3 from the
+[releases](../../releases) and copy it to
+every host. Or build it: from the project root on a Linux machine with `rpmbuild`, run
+`rpm/build.sh`, which makes packages for XCP-ng 8.3 and 9.0.
 
 ### 3. Install on every host
 

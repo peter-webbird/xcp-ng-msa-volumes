@@ -6,16 +6,16 @@ What the driver is, how to set it up and why it is made this way is in the
 **Status: prototype.** In December 2026 it passed its [lab tests](#lab) on two XCP-ng 8.3
 hosts with a simulated array, over iSCSI with one and two paths. That includes Xen
 Orchestra's backup, replication, restore and warm migration, outages, host crashes,
-toolstack restarts and a full pool. Its array commands work on a real MSA 2060 (firmware
-IN210P003). The two have never been used together. **Not tested yet:** hosts with a real
-MSA, Fibre Channel, three hosts, HVM VMs such as Windows (the lab's were PV), more than 40
-disks mapped at once, and runs of days.
+toolstack restarts and a full pool. Since 28 December 2026 it also runs on a real MSA 2060,
+with one test VM, see [below](#tests-on-a-real-array). **Not tested anywhere yet:** Windows
+VMs, more than 40 disks mapped at once, and runs of weeks.
 
 **XCP-ng 9.0 Alpha:** on two hosts, starting, stopping, restarts, snapshots, live migration,
 moves, graphs, lost paths and a full pool passed. **Backups with Xen Orchestra and
 `xe vdi-export` fail there,** on December 2026's Alpha, for every SR whose disks are not VHD
 or QCOW2, also XCP-ng's own: XAPI asks tapdisk which blocks are in use, and tapdisk cannot
-say. That needs a fix in XCP-ng. High availability is not in that Alpha.
+say. That needs a fix in XCP-ng. High availability is not in that Alpha. These tests were made
+with a version from 28 December; release 0.1 has not been run on 9.0.
 
 ## What works
 
@@ -82,8 +82,13 @@ Things to know before choosing it:
   with 16 seconds just to connect; the cause is not known. Snapshots then take
   longer, but running VMs do not wait for them. The driver waits up to 3 minutes for
   a command.
+- The management of a controller can also hang, while its disks go on. On the MSA 2060 used
+  for the tests that happened to each controller once, to one of them before the driver was
+  installed. Log in to the other controller with SSH and run `restart mc a` or
+  `restart mc b`; one of them needed `restart mc b full`. That does not touch the disks.
 - An SR takes one snapshot at a time. In the lab each took 2 to 3 seconds in all, and the
-  last of six started together was done after 15 to 20.
+  last of six started together was done after 15 to 20. On the real array, a VM with two
+  disks took about 9 seconds.
 - After a host has crashed, deleting a disk takes up to half a minute longer for each disk,
   until XCP-ng notices that the host is gone. The driver asks every host whether a failed
   move left the disk open. In the lab that lasted for less than 90 seconds.
@@ -97,7 +102,9 @@ Things to know before choosing it:
 
 ## Install
 
-Build the packages with `rpm/build.sh` on any Linux machine that has `rpmbuild`. Then,
+Download the package from the
+[releases](../../releases), or build it with
+`rpm/build.sh` on any Linux machine that has `rpmbuild`. Then,
 on every host of the pool, install the one for its version of XCP-ng (`xcpng8.3` or
 `xcpng9.0`):
 
@@ -246,7 +253,10 @@ block tracking, so switch that off first.
   the VM off, and it started from there; one on the other host removed the paused copy.
 - Rarely, XAPI gives two disks of a VM the same short name. The move is then refused with
   `several disks are being received`; move the disks one at a time.
-- In the lab, moves from XOSTOR to this SR paused the VM's writes for 5 to 9 seconds.
+- At the end of a move, the VM stands still. On a real array that took 11 seconds for a move
+  from XOSTOR to this SR, and 10 seconds the other way; a normal live migration took 8 there.
+  In a lab with a slow or busy array it was 14 to 30 seconds. So move one disk at a time,
+  when little else is going on.
 - A copy may take days. The driver only gives up if the other side does not answer at all
   for 10 minutes. Restarting the toolstack of either host does end the move.
 
@@ -414,10 +424,32 @@ them there; enable multipathing and repeat, and after a reboot with high availab
 see that `device` in the heartbeat disk's `/var/run/msavol/<SR>/<disk>.json` is a
 `/dev/mapper/` path.
 
-What the simulator cannot show, and the real array must: how fast snapshots are,
-Fibre Channel path loss, and controller failover. The array's `copy volume` was only
-tried on empty volumes: before growing a clone that matters, grow one with some
-hundred GiB of test data, and compare the data.
+## Tests on a real array
+
+On 28 and 29 December 2026, with an MSA 2060 (firmware IN210P003), three XCP-ng 8.3 hosts, each
+cabled directly to both controllers over Fibre Channel, and one Linux VM (HVM) with two
+disks of about 25 GiB. The VM wrote and read back all the time, and disks were compared by
+checksum. All of this passed:
+
+| | |
+|---|---|
+| Snapshots, reverting, deleting snapshots in any order | no write waited for more than 0.3 seconds |
+| Growing a disk, also one that was reverted | the array copied 20 GiB in about 25 seconds |
+| Live migration between all three hosts | the VM stood still for about 8 seconds |
+| Moving a disk to XOSTOR and back, VM off and running | 72 GiB with its snapshots in about 6 minutes |
+| Backup to S3 and replication to XOSTOR with Xen Orchestra | the second run only sent changes; restored copies were identical |
+| The array's management blocked | the VM rebooted, migrated and started on another host; a snapshot was refused after 2 minutes |
+| Restarting a host | the SR was back by itself |
+| Resetting one of a host's two array ports, then the other | one write waited for 2 seconds |
+| 12 hours of random writes | no error |
+
+Three faults that only showed there, or while looking into them, are fixed: disks that were
+mapped could not be copied, reverted disks could not be moved to XOSTOR, and moving a VM with
+snapshots here could mix up their data. **Use release 0.1 or newer.**
+
+Still open on a real array: many VMs, large disks, a full pool, controller failover, a path
+that is away for minutes, a host that crashes, high availability, and runs of weeks. Before
+growing a clone of some hundred GiB that matters, try it with test data and compare that.
 
 ## Tests
 
