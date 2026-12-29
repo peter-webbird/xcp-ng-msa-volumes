@@ -31,14 +31,9 @@ Use an up-to-date XCP-ng 8.3 **test pool**. The example uses pool A on the array
   automatically, including after a reboot. The driver creates and maps the volumes.
 - Check that every host can reach both controllers over HTTPS on the management network.
 
-### 2. Build the packages
+### 2. Download the package
 
-From the project root on a Linux machine with `rpmbuild`, run:
-
-    rpm/build.sh
-
-The script builds packages for XCP-ng 8.3 and 9.0. You can also
-[download](../../releases) them. Copy the 8.3 RPM to every host.
+Copy the RPM for XCP-ng 8.3 from the [releases](../../releases) to every host.
 
 ### 3. Install on every host
 
